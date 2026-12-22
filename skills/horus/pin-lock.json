@@ -1,0 +1,376 @@
+{
+  "skills": {
+    "jacquard": {
+      "commit": "b385664fc65a423cb337452501efff32678756c2",
+      "files": {
+        "SKILL.md": {
+          "bytes": 6011,
+          "git_blob": "9168c3435b3d93b06bb8a54fa3b7e8a0ab41f634",
+          "git_commit": "b385664fc65a423cb337452501efff32678756c2",
+          "repo": "jacquard",
+          "sha256": "6e670b0d1d4571a05f540e6754591efcf76ef9e192f2896c5c7a687b3474425b",
+          "source_path": "skills/jacquard/SKILL.md"
+        }
+      },
+      "repo": "https://github.com/andyfunke/jacquard"
+    },
+    "janus": {
+      "commit": "bfa81085d629be4b2a07f2fa4f06e42e2de3cef2",
+      "files": {
+        "CONTRACT.md": {
+          "bytes": 8397,
+          "git_blob": "4fe6bbadb3df3c4a87f087ec9bf68cf1fa4a4d69",
+          "git_commit": "bfa81085d629be4b2a07f2fa4f06e42e2de3cef2",
+          "repo": "janus",
+          "sha256": "69b87997669fd0969314d94634a6b0136d3334e9debcae0d1fe854b0810e9cbc",
+          "source_path": "skills/janus/CONTRACT.md"
+        },
+        "SKILL.md": {
+          "bytes": 5360,
+          "git_blob": "9334dfa7106edef9c02769a114f9ad78ee62e1a4",
+          "git_commit": "bfa81085d629be4b2a07f2fa4f06e42e2de3cef2",
+          "repo": "janus",
+          "sha256": "a5664296507ff309ca169d23add3351699220a1b0cd06af70beef28ad6a41774",
+          "source_path": "skills/janus/SKILL.md"
+        }
+      },
+      "repo": "https://github.com/andyfunke/janus"
+    },
+    "lovelace": {
+      "commit": "c8f999b2302d6642a6b434ed4b7fb9ade8adf947",
+      "files": {
+        "SKILL.md": {
+          "bytes": 10751,
+          "git_blob": "bf81387b13cb930a9f3d320a2e9888e19e46abac",
+          "git_commit": "c8f999b2302d6642a6b434ed4b7fb9ade8adf947",
+          "repo": "lovelace",
+          "sha256": "4b6d221379cfa93969bab1b4df083ea90053d6d6ec3006fd602fbfa997f8cc21",
+          "source_path": "skills/lovelace/SKILL.md"
+        }
+      },
+      "repo": "https://github.com/andyfunke/lovelace"
+    },
+    "supergit": {
+      "commit": "1802fcefa5b56ca4408f30c82bf968fa4611693f",
+      "files": {
+        "SKILL.md": {
+          "bytes": 3058,
+          "git_blob": "c099803b8a9704cd76a435ae54209284bcdcfa3c",
+          "git_commit": "1802fcefa5b56ca4408f30c82bf968fa4611693f",
+          "repo": "supergit",
+          "sha256": "7760598d6dbba5bad22cb30cbe6459c1018333faf257dc37281a6c78c6cb5c70",
+          "source_path": "skills/supergit/SKILL.md"
+        },
+        "references/doctrine.md": {
+          "bytes": 22370,
+          "git_blob": "0e4a3096273d53d34f0540a1f99b362bbfb1be26",
+          "git_commit": "1802fcefa5b56ca4408f30c82bf968fa4611693f",
+          "repo": "supergit",
+          "sha256": "37c74794b9f4bd445ca11e4f03055365385e39f16a42f08a4f8c9abe482308f3",
+          "source_path": "skills/supergit/references/doctrine.md"
+        },
+        "scripts/index.py": {
+          "bytes": 156,
+          "git_blob": "65da98cb88563db54361d98a9994b500dfb1fee7",
+          "git_commit": "1802fcefa5b56ca4408f30c82bf968fa4611693f",
+          "repo": "supergit",
+          "sha256": "613b872f0ab51d205b8054de7743cc07263a0b672801d4475c7fa84db34f1f94",
+          "source_path": "skills/supergit/scripts/index.py"
+        },
+        "scripts/supergit/__init__.py": {
+          "bytes": 7593,
+          "git_blob": "fb1432224ff03f70c644797af456f13da8ef6236",
+          "git_commit": "1802fcefa5b56ca4408f30c82bf968fa4611693f",
+          "repo": "supergit",
+          "sha256": "deaca0bd31c899d1f5aa70a193185bf8f8fd9344bfa6c0985573e2b20513ea1d",
+          "source_path": "skills/supergit/scripts/supergit/__init__.py"
+        },
+        "scripts/supergit/__main__.py": {
+          "bytes": 4063,
+          "git_blob": "b9be0e8822fae38be0e29c3cc6fc5a328a2743a0",
+          "git_commit": "1802fcefa5b56ca4408f30c82bf968fa4611693f",
+          "repo": "supergit",
+          "sha256": "a3ee425a087120fef4bdc3d0fb9c5e1b292f5c41ce09143b09a9ceb2243a2670",
+          "source_path": "skills/supergit/scripts/supergit/__main__.py"
+        },
+        "scripts/supergit/hashing.py": {
+          "bytes": 2781,
+          "git_blob": "6461878a2a5b20db1b26b6b699562f00f28c1f80",
+          "git_commit": "1802fcefa5b56ca4408f30c82bf968fa4611693f",
+          "repo": "supergit",
+          "sha256": "8c6052c91b058508454c2697d11bfc5ea0846afb481e698a273054e1c608333f",
+          "source_path": "skills/supergit/scripts/supergit/hashing.py"
+        },
+        "scripts/supergit/patch.py": {
+          "bytes": 12877,
+          "git_blob": "5638b6919e839284ed7392ddd61ebc9496e33deb",
+          "git_commit": "1802fcefa5b56ca4408f30c82bf968fa4611693f",
+          "repo": "supergit",
+          "sha256": "e9e08305c8e1bdec9d12eb28ac1b4d74904e3b8f82b93fedb821ae006754fd5b",
+          "source_path": "skills/supergit/scripts/supergit/patch.py"
+        },
+        "scripts/supergit/replay.py": {
+          "bytes": 7178,
+          "git_blob": "9f1bd73e02a0ce32edaed05c877e9af513351df0",
+          "git_commit": "1802fcefa5b56ca4408f30c82bf968fa4611693f",
+          "repo": "supergit",
+          "sha256": "531fd609e37009ec07d0dd77ac0955ecbbcdf19283f34b3d139524ea43de7ca0",
+          "source_path": "skills/supergit/scripts/supergit/replay.py"
+        }
+      },
+      "repo": "https://github.com/andyfunke/supergit"
+    },
+    "triple-hecate": {
+      "commit": "862c7f6f1383acd469b11d486dfc116720672b61",
+      "files": {
+        "SKILL.md": {
+          "bytes": 16222,
+          "git_blob": "d6bcc311131316dd2eee7e024e634abfcc9543d3",
+          "git_commit": "862c7f6f1383acd469b11d486dfc116720672b61",
+          "repo": "triple-hecate",
+          "sha256": "d166a46acde5eddffc17fc24ac2388960908eae2ad78e20134e000f3e00070ad",
+          "source_path": "skills/triple-hecate/SKILL.md"
+        },
+        "SUPERGIT.md": {
+          "bytes": 3058,
+          "dependency": "pinned Supergit",
+          "git_blob": "c099803b8a9704cd76a435ae54209284bcdcfa3c",
+          "git_commit": "1802fcefa5b56ca4408f30c82bf968fa4611693f",
+          "repo": "supergit",
+          "sha256": "7760598d6dbba5bad22cb30cbe6459c1018333faf257dc37281a6c78c6cb5c70",
+          "source_path": "skills/supergit/SKILL.md"
+        },
+        "assets/cell-catalogue.tsv": {
+          "bytes": 52933,
+          "git_blob": "8b05b2b9d3a819964ac7cb78529011c643e5c259",
+          "git_commit": "862c7f6f1383acd469b11d486dfc116720672b61",
+          "repo": "triple-hecate",
+          "sha256": "9aa67bae3a90f9f31d7ea87b843ff1d94ec42bbd68ce716f9fd054df132549be",
+          "source_path": "skills/triple-hecate/assets/cell-catalogue.tsv"
+        },
+        "references/doctrine.md": {
+          "bytes": 22370,
+          "dependency": "pinned Supergit",
+          "git_blob": "0e4a3096273d53d34f0540a1f99b362bbfb1be26",
+          "git_commit": "1802fcefa5b56ca4408f30c82bf968fa4611693f",
+          "repo": "supergit",
+          "sha256": "37c74794b9f4bd445ca11e4f03055365385e39f16a42f08a4f8c9abe482308f3",
+          "source_path": "skills/supergit/references/doctrine.md"
+        },
+        "references/legacy/ecta-spec.md": {
+          "bytes": 42876,
+          "git_blob": "1f830f2eed804a20fc1a6d197c8eb7003caee62a",
+          "git_commit": "862c7f6f1383acd469b11d486dfc116720672b61",
+          "repo": "triple-hecate",
+          "sha256": "7573689e9616e7122e20b7c42400bd8b8089679b778ae30610c0e0b61044e4ac",
+          "source_path": "skills/triple-hecate/references/legacy/ecta-spec.md"
+        },
+        "references/legacy/three-tier-doctrine.md": {
+          "bytes": 14407,
+          "git_blob": "2b6eca82ea0aaeae5f753e345a7950ee228b3afb",
+          "git_commit": "862c7f6f1383acd469b11d486dfc116720672b61",
+          "repo": "triple-hecate",
+          "sha256": "97194d0030b4f6979a9ab232dd199f7ed40931f3dd27d8272481484324215b03",
+          "source_path": "skills/triple-hecate/references/legacy/three-tier-doctrine.md"
+        },
+        "references/triple_hecate.md": {
+          "bytes": 37289,
+          "git_blob": "13b8f0c84bff25ed0a370b646cdd3dd05c52bdb4",
+          "git_commit": "862c7f6f1383acd469b11d486dfc116720672b61",
+          "repo": "triple-hecate",
+          "sha256": "a8714643eb6bfd6dc94466801129f799fa871924f4a10697c2f03affdf533566",
+          "source_path": "skills/triple-hecate/references/triple_hecate.md"
+        },
+        "scripts/build_cell_catalogue.py": {
+          "bytes": 1674,
+          "git_blob": "aa74f5c4d95b7d0256047e3ebb9dbeaf9973ee41",
+          "git_commit": "862c7f6f1383acd469b11d486dfc116720672b61",
+          "repo": "triple-hecate",
+          "sha256": "bf1f23252fc56a0195307835f9ebc51beed4f31e2842039a933f25d528dedad9",
+          "source_path": "skills/triple-hecate/scripts/build_cell_catalogue.py"
+        },
+        "scripts/hecate_hash.py": {
+          "bytes": 294,
+          "git_blob": "b77f4ea836553f4d7991115a59f1fbb9d0837bb4",
+          "git_commit": "862c7f6f1383acd469b11d486dfc116720672b61",
+          "repo": "triple-hecate",
+          "sha256": "aba3fe0dbd7dc16676828b11626966526d1507e5547a7c61aa39278454cf3248",
+          "source_path": "skills/triple-hecate/scripts/hecate_hash.py"
+        },
+        "scripts/index.py": {
+          "bytes": 156,
+          "dependency": "pinned Supergit",
+          "git_blob": "65da98cb88563db54361d98a9994b500dfb1fee7",
+          "git_commit": "1802fcefa5b56ca4408f30c82bf968fa4611693f",
+          "repo": "supergit",
+          "sha256": "613b872f0ab51d205b8054de7743cc07263a0b672801d4475c7fa84db34f1f94",
+          "source_path": "skills/supergit/scripts/index.py"
+        },
+        "scripts/supergit/__init__.py": {
+          "bytes": 7593,
+          "dependency": "pinned Supergit",
+          "git_blob": "fb1432224ff03f70c644797af456f13da8ef6236",
+          "git_commit": "1802fcefa5b56ca4408f30c82bf968fa4611693f",
+          "repo": "supergit",
+          "sha256": "deaca0bd31c899d1f5aa70a193185bf8f8fd9344bfa6c0985573e2b20513ea1d",
+          "source_path": "skills/supergit/scripts/supergit/__init__.py"
+        },
+        "scripts/supergit/__main__.py": {
+          "bytes": 4063,
+          "dependency": "pinned Supergit",
+          "git_blob": "b9be0e8822fae38be0e29c3cc6fc5a328a2743a0",
+          "git_commit": "1802fcefa5b56ca4408f30c82bf968fa4611693f",
+          "repo": "supergit",
+          "sha256": "a3ee425a087120fef4bdc3d0fb9c5e1b292f5c41ce09143b09a9ceb2243a2670",
+          "source_path": "skills/supergit/scripts/supergit/__main__.py"
+        },
+        "scripts/supergit/hashing.py": {
+          "bytes": 2781,
+          "dependency": "pinned Supergit",
+          "git_blob": "6461878a2a5b20db1b26b6b699562f00f28c1f80",
+          "git_commit": "1802fcefa5b56ca4408f30c82bf968fa4611693f",
+          "repo": "supergit",
+          "sha256": "8c6052c91b058508454c2697d11bfc5ea0846afb481e698a273054e1c608333f",
+          "source_path": "skills/supergit/scripts/supergit/hashing.py"
+        },
+        "scripts/supergit/patch.py": {
+          "bytes": 12877,
+          "dependency": "pinned Supergit",
+          "git_blob": "5638b6919e839284ed7392ddd61ebc9496e33deb",
+          "git_commit": "1802fcefa5b56ca4408f30c82bf968fa4611693f",
+          "repo": "supergit",
+          "sha256": "e9e08305c8e1bdec9d12eb28ac1b4d74904e3b8f82b93fedb821ae006754fd5b",
+          "source_path": "skills/supergit/scripts/supergit/patch.py"
+        },
+        "scripts/supergit/replay.py": {
+          "bytes": 7178,
+          "dependency": "pinned Supergit",
+          "git_blob": "9f1bd73e02a0ce32edaed05c877e9af513351df0",
+          "git_commit": "1802fcefa5b56ca4408f30c82bf968fa4611693f",
+          "repo": "supergit",
+          "sha256": "531fd609e37009ec07d0dd77ac0955ecbbcdf19283f34b3d139524ea43de7ca0",
+          "source_path": "skills/supergit/scripts/supergit/replay.py"
+        },
+        "supergit.json": {
+          "bytes": 48,
+          "git_blob": "25b5b52e5770d7c5081ecc302eafc0851631a6b1",
+          "git_commit": "862c7f6f1383acd469b11d486dfc116720672b61",
+          "repo": "triple-hecate",
+          "sha256": "5b2e3b8f5475be08f383a00a5c4d66accadf80287f4ee62561b145346c8cc1fd",
+          "source_path": "skills/triple-hecate/supergit.json"
+        }
+      },
+      "repo": "https://github.com/andyfunke/triple-hecate"
+    },
+    "trismegistus": {
+      "commit": "33fa30db292140a9d4330065ced73f7c6a9da1d7",
+      "files": {
+        "SKILL.md": {
+          "bytes": 3076,
+          "git_blob": "2c180a80d9fde69d7f59d87a6fe40e66fa5c47c0",
+          "git_commit": "33fa30db292140a9d4330065ced73f7c6a9da1d7",
+          "repo": "trismegistus",
+          "sha256": "18291dd918d997cfbee84fc878bdabc44b5463f16dc7d4df2175c1cde439505e",
+          "source_path": "skills/trismegistus/SKILL.md"
+        },
+        "SUPERGIT.md": {
+          "bytes": 3058,
+          "dependency": "pinned Supergit",
+          "git_blob": "c099803b8a9704cd76a435ae54209284bcdcfa3c",
+          "git_commit": "1802fcefa5b56ca4408f30c82bf968fa4611693f",
+          "repo": "supergit",
+          "sha256": "7760598d6dbba5bad22cb30cbe6459c1018333faf257dc37281a6c78c6cb5c70",
+          "source_path": "skills/supergit/SKILL.md"
+        },
+        "references/doctrine.md": {
+          "bytes": 22370,
+          "dependency": "pinned Supergit",
+          "git_blob": "0e4a3096273d53d34f0540a1f99b362bbfb1be26",
+          "git_commit": "1802fcefa5b56ca4408f30c82bf968fa4611693f",
+          "repo": "supergit",
+          "sha256": "37c74794b9f4bd445ca11e4f03055365385e39f16a42f08a4f8c9abe482308f3",
+          "source_path": "skills/supergit/references/doctrine.md"
+        },
+        "references/trismegistus.md": {
+          "bytes": 24106,
+          "git_blob": "59c00a18b2bd27415d13bc43ed13582d4902c211",
+          "git_commit": "33fa30db292140a9d4330065ced73f7c6a9da1d7",
+          "repo": "trismegistus",
+          "sha256": "772eb4d7f4b8cd7c27b6db7a9d212744828d4bb48d45ca81c3528639560b1bf6",
+          "source_path": "skills/trismegistus/references/trismegistus.md"
+        },
+        "scripts/index.py": {
+          "bytes": 156,
+          "dependency": "pinned Supergit",
+          "git_blob": "65da98cb88563db54361d98a9994b500dfb1fee7",
+          "git_commit": "1802fcefa5b56ca4408f30c82bf968fa4611693f",
+          "repo": "supergit",
+          "sha256": "613b872f0ab51d205b8054de7743cc07263a0b672801d4475c7fa84db34f1f94",
+          "source_path": "skills/supergit/scripts/index.py"
+        },
+        "scripts/supergit/__init__.py": {
+          "bytes": 7593,
+          "dependency": "pinned Supergit",
+          "git_blob": "fb1432224ff03f70c644797af456f13da8ef6236",
+          "git_commit": "1802fcefa5b56ca4408f30c82bf968fa4611693f",
+          "repo": "supergit",
+          "sha256": "deaca0bd31c899d1f5aa70a193185bf8f8fd9344bfa6c0985573e2b20513ea1d",
+          "source_path": "skills/supergit/scripts/supergit/__init__.py"
+        },
+        "scripts/supergit/__main__.py": {
+          "bytes": 4063,
+          "dependency": "pinned Supergit",
+          "git_blob": "b9be0e8822fae38be0e29c3cc6fc5a328a2743a0",
+          "git_commit": "1802fcefa5b56ca4408f30c82bf968fa4611693f",
+          "repo": "supergit",
+          "sha256": "a3ee425a087120fef4bdc3d0fb9c5e1b292f5c41ce09143b09a9ceb2243a2670",
+          "source_path": "skills/supergit/scripts/supergit/__main__.py"
+        },
+        "scripts/supergit/hashing.py": {
+          "bytes": 2781,
+          "dependency": "pinned Supergit",
+          "git_blob": "6461878a2a5b20db1b26b6b699562f00f28c1f80",
+          "git_commit": "1802fcefa5b56ca4408f30c82bf968fa4611693f",
+          "repo": "supergit",
+          "sha256": "8c6052c91b058508454c2697d11bfc5ea0846afb481e698a273054e1c608333f",
+          "source_path": "skills/supergit/scripts/supergit/hashing.py"
+        },
+        "scripts/supergit/patch.py": {
+          "bytes": 12877,
+          "dependency": "pinned Supergit",
+          "git_blob": "5638b6919e839284ed7392ddd61ebc9496e33deb",
+          "git_commit": "1802fcefa5b56ca4408f30c82bf968fa4611693f",
+          "repo": "supergit",
+          "sha256": "e9e08305c8e1bdec9d12eb28ac1b4d74904e3b8f82b93fedb821ae006754fd5b",
+          "source_path": "skills/supergit/scripts/supergit/patch.py"
+        },
+        "scripts/supergit/replay.py": {
+          "bytes": 7178,
+          "dependency": "pinned Supergit",
+          "git_blob": "9f1bd73e02a0ce32edaed05c877e9af513351df0",
+          "git_commit": "1802fcefa5b56ca4408f30c82bf968fa4611693f",
+          "repo": "supergit",
+          "sha256": "531fd609e37009ec07d0dd77ac0955ecbbcdf19283f34b3d139524ea43de7ca0",
+          "source_path": "skills/supergit/scripts/supergit/replay.py"
+        },
+        "scripts/trismegistus_hash.py": {
+          "bytes": 300,
+          "git_blob": "37af15ea25b3afd45330a00c257f08066bc5ebd7",
+          "git_commit": "33fa30db292140a9d4330065ced73f7c6a9da1d7",
+          "repo": "trismegistus",
+          "sha256": "a8a2717aadd4d819befd20dd517daf43ed0976c49179aa84546b5b2dc488bcf4",
+          "source_path": "skills/trismegistus/scripts/trismegistus_hash.py"
+        },
+        "supergit.json": {
+          "bytes": 48,
+          "git_blob": "25b5b52e5770d7c5081ecc302eafc0851631a6b1",
+          "git_commit": "33fa30db292140a9d4330065ced73f7c6a9da1d7",
+          "repo": "trismegistus",
+          "sha256": "5b2e3b8f5475be08f383a00a5c4d66accadf80287f4ee62561b145346c8cc1fd",
+          "source_path": "skills/trismegistus/supergit.json"
+        }
+      },
+      "repo": "https://github.com/andyfunke/trismegistus"
+    }
+  }
+}
