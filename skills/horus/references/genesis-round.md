@@ -23,7 +23,7 @@ Inherit fields from the nearest enclosing commission or frame. Specialization mu
 
 ## Callable binding (P10)
 
-Resolve the approved revision from the commission's verified registry. The registry is `pin-lock.json` and `constellation-lock.json`. Materialize the exact Git-pinned packages through the bootstrap or provide the same pinned package bytes. Each applicable invocation has one role, input, expected authoritative return and actual current downstream recipient; the selected procedure governs its internal operations.
+Resolve the approved revision from the commission's verified registry. The registry is `pin-lock.json` and `constellation-lock.json`. Read the exact Git-pinned skill instructions and relevant references with the host's available tools. Optional local dependencies can be materialized through the separately packaged bootstrap. Each applicable invocation has one role, input, expected authoritative return and actual current downstream recipient; the selected procedure governs its internal operations.
 
 | Patron / skill | Orchestration binding |
 |---|---|

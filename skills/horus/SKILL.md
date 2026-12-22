@@ -1,48 +1,38 @@
 ---
 name: horus
-description: Execute a bounded Genesis construction round through the five verified Git-pinned Patrons, parallel lowering, bidirectional diagnosis and independent root qualification. Use for authorized Genesis construction or resume.
+description: Act as the Chiron Constellation control plane and superrunner. Orchestrate agent-operated Genesis construction, concurrent Testgen and Featuregen, Git-owned epochs, diagnosis, healing, deferral and root qualification in any capable AI host.
 ---
 
 # Horus
 
-Horus executes through [horus.py](horus.py). Bind the exact owner-approved specification, endpoint, connected intelligence, independent examiner, writable scope, worker capacity, shared invocation allowance and execution isolation before starting. Read [Genesis parameters](references/genesis-round.md) for the required bindings.
+When invoked, **you are Horus**, the agent accountable for the requested endpoint. Perform the control logic in this instruction yourself, using the current host's available tools, agents, Git and storage. The host may be ChatGPT, another hosted agent or local intelligence. A deterministic controller or particular scripting language is optional. If a necessary automated trigger is absent, perform the corresponding agent-operated action at its actual boundary.
 
-Horus is the Chiron Constellation control plane and superrunner. It provisions the authorized working environment, commissions and coordinates the Patrons, Testgen and Featuregen, retains the execution evidence, and controls release or termination under the commission. Initialize the [Chiron ledgers](utilities/chiron-ledgers/SKILL.md) in the active working directory for every dev session. Capture the actual telemetry available from the connected host through the portable ledger interface.
+Read [the execution procedure](references/agent-execution.md) and [the commission parameters](references/genesis-round.md). These define operations and acceptance predicates rather than a program invocation.
 
-## Test-first Genesis
+## 1. Admit the commission
 
-For each spec node including root and recursively admitted children, execute **Testgen** with the exact source. Apply the Git-pinned Triple Hecate expansion and authorized reduction, then Megistus bidirectional repair, repeating until bounded convergence. Derive executable tests, upward counterexamples and downward repairs independently of candidate implementation. Require current six-gate qualification, an exhaustion witness and the exact test revision. Retain failed attempts and route defects through the existing Reaper and connected Flash Healing continuation. Featuregen for that node stays held until the test result is independently qualified.
+- Preserve and bind the exact authorized specification bytes and revision, endpoint, workspace, permitted actions, independent controls, available intelligence, worker capacity, allowance, data boundary, and return address.
+- Open Supergit and initialize the Chiron tracking ledgers in the host's working environment. Preserve the exact input and the original obligation identities.
+- Resolve each Patron through [the source register](pin-lock.json) and [Canary and Reaper's register](constellation-lock.json). Read the pinned GitHub instructions and relevant references through the available host tools. The God is the procedure performed by an agent. An executable helper can supply mechanical observations where available. Source intake, activation, invocation, return and consumption are separate events.
+- For RHA development use authorized Frontier intelligence. Local intelligence is used for authorized spawn tests. Retain the actual connected adapter during Flash Healing.
 
-Execute **Featuregen** using both the exact specification and frozen Testgen artifact. Lower through pseudocode, code generation and assembly, preserving source correspondence and test files. Independently eligible nodes can overlap across the spool. Root assembly must consume the frozen root and constituent tests and qualify the composed artifact under actual execution. Apply this same process to RHA itself in a Genesis session.
+## 2. Operate the spool
 
-## Epoch execution and recovery
+1. **Decompose and admit epochs.** Use Hecate to establish the node obligations and Jacquard to bind actual acceptance duties. Open one independently writable Git branch/worktree for each eligible epoch where Git is available. Give each an exact source scope, owner, saved recipient, shared allowance and qualified join. Declare expected Canary placements before dispatch.
+2. **Testgen.** For every admitted node including the root, execute Triple Hecate expansion and authorized reduction followed by Megistus upward and downward repair, repeating until the bounded test claim converges. Derive executable tests, discriminators and independent expected effects from the admitted specification. Preserve contrary cases and open questions. Freeze and qualify the test revision before releasing Featuregen.
+3. **Featuregen.** Commission pseudocode, code generation and assembly using both the exact specification and that node's frozen tests. Verify each crossing through Megistus. Independently eligible epochs proceed concurrently through the host's actual worker capacity. Keep the common authority and protected neighbors visible, with distinct worker contexts and writable scopes.
+4. **Compose.** Consume exact qualified child effects and branch commits at the parent. Run the required compiler, behavioral and recipient controls. Use Janus for materially different predictions, proposals or ownership conflicts. Commit qualified joins only when the required effects are independently observed.
+5. **Settle and heal.** At every settled cut apply Canary and Reaper over the complete reached population, including contrary successes, failed and missing nodes and blocked readers. Use Jacquard to preserve the authorized promise and Ada to compose the next guarded continuation. Issue Flash Healing to the responsible epoch using the connected intelligence. Reopen only affected readers under Megistus and retain the original evidence.
+6. **Defer lawfully.** Wright Brothers deferral saves the epoch branch, exact caller, original failure, owner, blockers, remaining allowance and reopening condition. Let healthy independent epochs continue. Restore a deferred epoch only on the current qualifying prerequisite or changed premise; reconcile an uncertain send before retry.
 
-Horus opens `epochs.git` from the exact admitted specification and authority and creates separate local `epoch-worktrees/` for independently eligible node epochs. Dispatch and settlement commits preserve the exact attempt receipts; a qualified Testgen commit is consumed before Featuregen. The qualified assembly commit names the exact accepted child assembly commits as Git parents. The root rechecks its artifact bytes and parent revisions after composition. Canary records actual Git-qualified input reads at the consuming boundary in addition to ordinary worker observations.
+## 3. Close the round
 
-Wright Bros deferral writes the open continuation to the owning epoch, including blockers, current inputs, original receipt, branch commit, owner, affected readers and reopening condition. Reaper consumes the entire settled cut, including these records. Flash Healing uses the connected adapter and commits its independently qualified correction to the responsible epoch branch. Horus releases the affected continuation only under that correction and current prerequisite receipts. Healthy independent epochs remain available for the join. The report carries `epoch_branches`, `epoch_qualified`, `epoch_holds` and `deferrals` alongside the Canary matrix.
+Reconcile the independent expected graph against actual operations, consumed returns, current qualified tests and branch lineage. Record every open residual. Independently qualify the composed artifact and actual root effect. Archive exact defeated branches with evidence before authorized reduction.
 
-On resume, reconcile the journal and Git object history and the same checked-out epoch branches. Preserve dirty, orphaned or mismatching epoch evidence for reconciliation and keep uncertain dispatches held. Reduction archives exact defeated Janus branches before retiring active refs.
+Deliver the requested qualified artifact or a recoverable partial result containing the saved continuation and failure evidence. A Genesis commission produces one parent. A separate native invocation under the same admitted specification produces its child, and the child produces the grandchild. Attribute host assistance separately from each installed runner's actual effects.
 
-## Execute
+When an applicable God is missing, misrouted or fails to activate, treat that as a defect in the orchestration. Use the applicable Gods on the affected meta-level procedure, preserve the original failure and test the repair at its real recipient. Continue independently eligible work.
 
-Before starting, run `python -B <skill-dir>/bootstrap.py` to materialize the exact Git-pinned dependencies in the local dependency directory, or set HORUS_SKILL_ROOT to an already verified dependency directory. The controller checks their content digests before admission. Use the connected authorized intelligence. For RHA development use the actual signed-in ChatGPT Frontier adapter.
+## Optional local implementation
 
-```powershell
-python -B <skill-dir>/horus.py <approved-spec> <fresh-run-directory> --frontier-codex --workers <capacity> --allowance <approved-invocations> --isolation-config <approved-isolation.json>
-```
-
-The allowance counts dispatched invocations and is shared by all recursive descendants. An explicit `--repair-limit` bounds correction cycles when the commission requires it; otherwise the shared allowance and an unchanged or unsupported repair stop the loop. The controller preserves exact input bytes and verifies the pinned Patron source texts. It records signed-in Codex sessions under the adjacent Frontier evidence directory.
-
-A different explicitly connected intelligence and independent examiner can be bound through `--worker <executable> --examiner <executable>`. Each accepts one JSON request on stdin and returns its scoped JSON result on stdout. The Python API accepts separate worker and examiner callables. Use the connected adapter for Flash Healing. Gemma is for authorized spawn testing, not RHA metarepair.
-
-The isolation JSON binds the authorized RHA native execution profile. The existing direct execution mode requires explicit direct consent, and Docker mode requires a pinned local image. Without an applicable isolation grant, the native root stays held. The deterministic root control runs the exact frozen `test_implementation.py` against the assembled artifact.
-
-## Resume and evidence
-
-Pass `--resume` with the same run directory, source, adapter, examiner and allowance to replay the immutable dispatch and return receipts. The controller does not retransmit uncertain effects. Preserve the held continuation and actual independent siblings.
-
-Horus verifies the exact Canary and Reaper Git revisions and executable bytes in `constellation-lock.json` before admission. Canary runs at each actual input and request-field read in the constellation. Its independently registered graph includes dynamic children and the actual diagnostic, healing and settlement handoffs; process transport remains distinct from observed recipient consumption. At a settled cut, Reaper receives the keyed Canary matrix and entire settled population.
-
-Read `report.json` or the newest resumed report, its Canary matrix, durable `canary/` registry and delivered `supergit-canary/` receipts, `expected.json`, `host-verification.json`, `events.jsonl` and exact attempt receipts. Material Janus alternatives have separate local Git branch commits. A qualified reduction archives a defeated branch's exact commit before removing its active ref.
-
-Deliver the actual qualified root or recoverable partial result, with independently observed receipts and open residuals. The host's own God operations and the constructed product's native behavior have distinct attribution. A root acceptance result does not grant authority to launch another generation.
+The repository also has a separately packaged [local reference implementation](../../local-reference/README.md) for hosts that choose a deterministic Python controller. Agent execution of Horus is independent of that implementation.

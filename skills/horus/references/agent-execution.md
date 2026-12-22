@@ -1,0 +1,47 @@
+# Agent-operated execution procedure
+
+Every phase is an actual action the acting Horus agent must carry out or commission. A plan, explanation or asserted qualification never substitutes for its executed operation and observed recipient. Bind the [commission parameters](genesis-round.md) first.
+
+## Workspace and identity
+
+Use the host's existing authorized working directory. Record the literal specification, invocation identity, selected Git revisions, parent snapshot, allowed data boundary, actor and tool capabilities before work. Maintain the following logical records using the host's available durable file, Git or ledger tools. The locations are portable defaults under the working directory.
+
+| Record | Contents |
+|---|---|
+| .chiron/session | Authority, source digest, run, actor, parent and bounds |
+| .chiron/ledger | Ordered dispatch, return, consumption, decision, fault, correction and deferral events |
+| .chiron/supergit | Exact raw evidence objects, stable keys, content revisions, and forward/reverse relations |
+| .chiron/canary | Expected placements, actual receipts, independent judgments and coverage matrix |
+| .chiron/epochs | Epoch branch/ref, admitted scope, current qualifying test and feature revisions, Git parent and deferred continuation |
+| .chiron/reports | Immutable settled reports, telemetry, metatelemetry and outstanding work |
+
+Use Supergit's actual identity scheme, exact bytes and revision-binding instructions. Compute hashes through the available native tools. If a required hash or durable store is unavailable, preserve the accessible evidence, mark the gap, and hold any acceptance requiring that integrity. Do not invent receipts. Host observations, model turns, provider calls, input/output tokens, durations, throughput, repair kinds, errors, actual reads, observer overhead and missing observations are measured only where exposed. Record unknown measurements explicitly.
+
+Git is the evidence substrate for independent construction. Create an isolated worktree or branch for each eligible epoch from the admitted source snapshot. Bind exclusive file ownership and current dependencies. Commit the exact qualified Testgen revision before allowing Featuregen; preserve original failed attempts. A saved continuation names its branch, original attempt, owner, exact request and return, blocked prerequisite, affected readers and reopening condition. If Git is available, use its actual operations directly. When unavailable retain the actual scope and evidence, and hold claims that specifically require Git lineage.
+
+## Agent execution loop
+
+Repeat until current root acceptance or a substantiated bounded stop.
+
+1. Recompute the independently expected duty graph with Hecate and the pinned sources, including newly admitted child nodes. Use Jacquard for each duty's authority, effect, receiver, guards, adverse and invariant tests, and completion evidence. Preserve the source scope.
+2. For each eligible epoch, freeze shared inputs and the independently derived Canary placements. Bind the actual worker, connected intelligence, expected return, recipient, and remaining common resources; Ada evaluates the possible progression and guarded returns. Dispatch through the host's available agent tools. If no agent dispatch interface exists, carry out eligible operations in distinct agent commissions in the available context. Record any concurrency or independence gap that affects qualification.
+3. Record actual dispatch and return evidence. A claim from a worker is an assertion until checked. Interpolate and fire Canary when the actual consumer reads the value, including test, source, feature, branch, compiler, repair and root join inputs. Distinguish transport and true consumption. Preserve failed and unknown effects. Route the next step only when its prerequisites and authority are current.
+4. Testgen for each node is the Hecate expansion and reduction followed by Megistus upward and downward healing cycle. Derive, discriminate and freeze tests without inspecting future implementation. Iterate on the node's source-to-test correspondence and its parent obligation until supported exhaustion and the six distinct Megistus judgments qualify. A stable text with missing obligations remains open. Anneal test ambiguity upstream to the authorized source; do not alter the oracle to accommodate code. The accepted revision is the exclusive test authority for that node's Featuregen.
+5. Featuregen consumes both the original approved source and exact frozen accepted tests. Lower through pseudocode, code and assembly under the same contract. Run actual independent verification of the crossing before opening the next dependency. Compose child joins against their parent promise; challenge cases where all children locally pass but the parent fails. Use Janus to compare divergent consequential alternatives under fixed controls and actual evidence.
+6. When an epoch settles, reconcile the complete reached expected/actual matrix and collect all failures, contrary successes, unknowns and blocked consumers. Reaper localizes earliest supported divergences and transposes common influences across the cut. Hecate and Megistus operate on the responsible bounded repair premise; preserve lawful and failing controls. Flash Healing commissions the smallest authorized correction to the responsible epoch using the connected adapter. Requalify the actual reader and reopen affected descendants, including changed negative dependencies and parent joins. Continue other ripe branches.
+7. Record Wright Brothers deferral when prerequisites, evidence or authority remain unresolved. Persist the exact saved continuation and resumption trigger in that epoch. Unknown effects require reconciliation. A qualified changed premise can release its matching affected reads. The ledger must show actual consumption upon resumption.
+8. When every required constituent is qualified, reconcile current revisions and compose the root. Independently observe the delivered artifact against the original specification and frozen controls. Compare the actual accepted child commits and the tested root literal, then archive defeated Janus branches with their evidence before any authorized retirement. Keep all failed and superseded history retrievable by Supergit.
+
+Each applicable invocation of Hecate, Jacquard, Ada Lovelace, Megistus, Janus, Canary or Reaper means applying its exact approved operator sequence to a concrete bound operand and returning the resulting evidence to its named recipient. The agent can perform these actions itself when a separate actor is unavailable; record that attribution. A separate independent examiner is still required whenever the governing acceptance contract calls for one.
+
+## Boundary conditions
+
+- No local inference endpoint or fallback is implicitly authorized. For RHA development, the connected Frontier intelligence operates on the repair. Gemma is used for authorized spawn testing.
+- An output from a historical or older version is evidence against that version, and may re-enter only after validating the current source and applicable tests.
+- A missing trigger creates a metalevel orchestration defect. Apply the appropriate God to the defective boundary, derive a discriminating test, repair through the authorized path, and verify the real consumer. Continue other eligible duties.
+- Do not repeat an unchanged unsupported attempt. Ada chooses a different eligible discriminating move, or Wright Brothers preserves the blocked continuation. Preserve conditions of terminal exhaustion, missing capacity and uncertainty.
+- One Genesis constructs the parent. In the independent native trials, the installed parent accepts the identical literal specification to construct the child, then the child accepts that specification to construct the grandchild. Never attribute an external host construction operation to a delivered product.
+
+## Optional tools
+
+Use whatever appropriate local, hosted or deterministic tools the host actually offers. Git, hashes, compilers, test runners, storage and telemetry collectors serve as objects and evidence mechanisms. They are subordinate to the actor's control logic. Record their outcomes and limits. No particular executable controller is a prerequisite to activating this skill.

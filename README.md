@@ -1,7 +1,12 @@
-# Horus
+# Horus · Chiron Constellation
 
-Horus is the Chiron Constellation Genesis control plane. It executes Testgen before Featuregen, coordinates independent epoch branches and their qualified joins, invokes pinned Patrons, tracks actual Canary consumption, and routes Reaper findings into Flash Healing and Wright Brothers deferral.
+Horus is the host-independent agent who executes the Genesis control plane and superrunner logic. The primary skill is an agent-operated procedure.
 
-Read [the skill](skills/horus/SKILL.md). Obtain the pinned dependency packages with `python -B skills/horus/bootstrap.py` or configure `HORUS_SKILL_ROOT` with the exact selected package bytes. Some dependencies are private GitHub repositories under their owner’s account. The bootstrap uses your existing Git access and does not publish inputs.
+- [Horus agent skill](skills/horus/SKILL.md)
+- [Host-independent execution loop](skills/horus/references/agent-execution.md)
+- [Commission and return parameters](skills/horus/references/genesis-round.md)
+- [Pinned God source register](skills/horus/pin-lock.json) and [Canary/Reaper source register](skills/horus/constellation-lock.json)
 
-Connect an authorized worker and an independent examiner, supply an approved specification, execution allowance, and isolation grant. Run the controller from any working directory. The included tests are synthetic orchestration and native-fixture controls; the live product must be independently qualified.
+Give the agent an authorized specification and actual host tools. Horus coordinates concurrent epochs, Testgen before Featuregen, Git and Supergit evidence, Canary observation, Reaper diagnosis, Flash Healing, Wright Brothers deferral and root qualification. Cloud and local agents apply the same operating instructions.
+
+The optional [local reference controller](local-reference/README.md) and [portable ledger utility](utilities/chiron-ledgers/SKILL.md) demonstrate deterministic local execution and storage. Their availability does not determine whether Horus can act.

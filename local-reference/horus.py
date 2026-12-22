@@ -15,7 +15,7 @@ import sys
 import shutil
 import threading
 
-AUTHORITY = Path(__file__).resolve().parent
+AUTHORITY = Path(__file__).resolve().parents[1] / "skills" / "horus"
 DESIGN = Path(os.environ.get("HORUS_SKILL_ROOT", str(AUTHORITY / "dependencies"))).resolve()
 CHECKOUT = DESIGN
 from runtime import parse_source, isolation_command
@@ -337,7 +337,7 @@ class Round:
         self.host_verification = {"source_sha256": self.anchor, "source_byte_count": len(self.source),
             "root_key": self.root_key, "controller_sha256": digest(Path(__file__).read_bytes()),
             "epoch_git_sha256": digest(Path(sys.modules[EpochGit.__module__].__file__).read_bytes()),
-            "runtime_sha256": digest((AUTHORITY / "runtime.py").read_bytes()),
+            "runtime_sha256": digest(Path(__file__).with_name("runtime.py").read_bytes()),
             "pin_lock_sha256": digest((AUTHORITY / "pin-lock.json").read_bytes()),
             "constellation_lock_sha256": CONSTELLATION_DIGEST,
             "verified_pins": {name: {"commit": pin["commit"],
