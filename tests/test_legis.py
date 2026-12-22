@@ -1,0 +1,117 @@
+"""Run with PATRONS pointing to the verified dependency directory."""
+import os
+import sys
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'skills/horus/scripts'))
+from legis_host import Run, Hold
+
+MANIFEST = dict(commission='example', authority='v1', execution='e1',
+                cards=['a','b'], crossings=[dict(id='ab', **{'from':'a','to':'b'})])
+
+
+class Routes(unittest.TestCase):
+    def setUp(self):
+        self.temp = TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.calls = []
+        self.mode = None
+        self.host = Run(os.environ['PATRONS'], MANIFEST, self.temp.name, self.act)
+
+    def act(self, actor, op, f):
+        if f['phase']=='execute' and not getattr(self,'skip',False):
+            self.assertEqual(f['read_instruction']()['decision'],'dispatch')
+        self.calls.append((actor,op,f['phase']))
+        r = dict(ticket=f['ticket'], evidence='fixture', output=f['output'],
+                 value=f['address'], consumed=True, decision='accept', imminent='local',
+                 epochal='recipient', claim=f['address'], current=True, coverage='fixture',
+                 revision=f['revision'], tiers=self.host.guards['tiers'].get(op),
+                 authorization='fixture', preservation=True, current_expansion=True,
+                 search_exhausted=True, **dict.fromkeys(self.host.guards['megistus'],'PASS'))
+        if f['phase']=='select':
+            r['decision']='dispatch'
+        if op=='examiner.independent':
+            r.update(independent_witness='fixture')
+        if op=='horus.deliver':
+            r.update(recipient_effect='fixture')
+        if op=='canary.actual':
+            r.update(reader='b',receipt='fixture')
+        if op=='canary.settle':
+            r.update(matrix='fixture',clear=True)
+        if op=='reaper.inquire':
+            r.update(owner='a',finding='gap',grant='fixture',original_revision='v1')
+        if op=='horus.flash':
+            r.update(revision='v2')
+        if op=='horus.reopen':
+            r.update(readers=['b'])
+        if op=='ada.rejoin':
+            r.update(caller_ticket=f['caller']['ticket'],healing_run=f['run'])
+        if self.mode:
+            self.mode(op,f,r)
+        return r
+
+    def test_skip(self):
+        self.skip=True
+        with self.assertRaisesRegex(Hold,'skipped instruction'):
+            self.host.run()
+
+    def test_graph(self):
+        self.host.run(capacity=2)
+        self.assertTrue(self.host.canary.matrix())
+        self.assertTrue(self.host.complete)
+        self.assertIn(('triple-hecate','hecate.expand','execute'),self.calls)
+        self.assertIn(('trismegistus','megistus.up','execute'),self.calls)
+        self.assertIn(('independent examiner','examiner.independent','execute'),self.calls)
+        self.assertIn(('lovelace','ada.checkpoint','review'),self.calls)
+        with self.assertRaises(Hold):
+            Run(os.environ['PATRONS'], MANIFEST, self.temp.name, self.act)
+
+    def test_stale(self):
+        def corrupt(op,f,r):
+            if op=='megistus.test_gate': r['G2']='STALE'
+        self.mode=corrupt
+        with self.assertRaises(Hold): self.host.run()
+        self.assertFalse(self.host.complete)
+        self.assertFalse(any(op=='megistus.lower_code' for _,op,_ in self.calls))
+
+    def test_healing(self):
+        calls=[]
+        def repair(op,f,r):
+            if f['phase']=='review' and f['address']=='Testgen/card:b/09':
+                calls.append(f['revision'])
+                if len(calls)==1:
+                    r.update(decision='heal',owner='a',readers=['b'])
+        self.mode=repair
+        self.host.run()
+        self.assertEqual(calls,['v1','v2'])
+        self.assertIn(('horus','horus.flash','execute'),self.calls)
+
+    def test_missing_ack(self):
+        def corrupt(op,f,r):
+            if f['phase']=='review': r['ticket']='swapped'
+        self.mode=corrupt
+        with self.assertRaises(Hold): self.host.run()
+        self.assertFalse(self.host.complete)
+
+    def test_rejected_rejoin(self):
+        def swap(op,f,r):
+            if f['phase']=='review' and f['address']=='Testgen/card:b/09':
+                r.update(decision='heal',owner='a',readers=['b'])
+            if op=='ada.rejoin':
+                r['caller_ticket']='other'
+        self.mode=swap
+        with self.assertRaisesRegex(Hold, 'wrong healing return'):
+            self.host.run()
+        self.assertFalse(self.host.complete)
+
+    def test_changed_premise(self):
+        def repeat(op,f,r):
+            if f['phase']=='review' and f['address']=='Testgen/ROOT/04' and f['attempt']==1:
+                r.update(decision='repeat',new_premise='delta',counterexample='witness')
+        self.mode=repeat
+        self.host.run()
+        self.assertEqual(self.host.state['attempts']['e1/Testgen/ROOT/01'],2)
+        self.assertTrue(all(x['matched_count']==1 and not x['invalid_count']
+                            for x in self.host.canary.matrix()))

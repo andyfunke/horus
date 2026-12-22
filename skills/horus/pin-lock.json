@@ -36,6 +36,52 @@
       },
       "repo": "https://github.com/andyfunke/janus"
     },
+    "legis": {
+      "commit": "1a2091225c571156fc5c3d2d7a26c37c910c2f09",
+      "files": {
+        "SKILL.md": {
+          "bytes": 2076,
+          "git_blob": "1bf7068f0bacb39e326afc30dbf5f798df2dced9",
+          "git_commit": "1a2091225c571156fc5c3d2d7a26c37c910c2f09",
+          "repo": "Legis",
+          "sha256": "b12df3e89f66d4336d371f1423de2327c2ea242411f1fedfe4757b1bb8381d20",
+          "source_path": "skills/legis/SKILL.md"
+        },
+        "references/Legis.json": {
+          "bytes": 9179,
+          "git_blob": "7d6e2d7eb19e5984c126b93b19cf87d73f0a811f",
+          "git_commit": "1a2091225c571156fc5c3d2d7a26c37c910c2f09",
+          "repo": "Legis",
+          "sha256": "c4ae7041ec76122f9c46835364db8968a50c347ed37acfbbf177d5124a0af7fc",
+          "source_path": "skills/legis/references/Legis.json"
+        },
+        "references/PROCEDURE.md": {
+          "bytes": 4094,
+          "git_blob": "af3b1d4e3ec88db5984f8c59cdc401657e9e08e0",
+          "git_commit": "1a2091225c571156fc5c3d2d7a26c37c910c2f09",
+          "repo": "Legis",
+          "sha256": "9825f5ad4115fea37492cbd9d03a96428d2ec404f78b8d2e52f2a0a6cfd337ae",
+          "source_path": "skills/legis/references/PROCEDURE.md"
+        },
+        "references/components.md": {
+          "bytes": 2478,
+          "git_blob": "ff13a110159f7ec3c7fb3035dfe5d48bda54123d",
+          "git_commit": "1a2091225c571156fc5c3d2d7a26c37c910c2f09",
+          "repo": "Legis",
+          "sha256": "a08d4ad5a575380bdcff31ed176bdd905f8667d2ddce605f62e43b5bbd1d958b",
+          "source_path": "skills/legis/references/components.md"
+        },
+        "scripts/legis.py": {
+          "bytes": 4507,
+          "git_blob": "e634a9f145de93f8e7c7230829f8516a987ab48c",
+          "git_commit": "1a2091225c571156fc5c3d2d7a26c37c910c2f09",
+          "repo": "Legis",
+          "sha256": "d57e56fc8d265317bd1656eec6d7e1827ebdd2e0b2c11489a4fac6839baf8432",
+          "source_path": "skills/legis/scripts/legis.py"
+        }
+      },
+      "repo": "https://github.com/andyfunke/Legis"
+    },
     "lovelace": {
       "commit": "a3d762a43137237d1e13bfb3d2c39eb1c2335957",
       "files": {
