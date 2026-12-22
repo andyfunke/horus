@@ -25,6 +25,10 @@ Read [the execution procedure](references/agent-execution.md) and [the commissio
 5. **Settle and heal.** At every settled cut apply Canary and Reaper over the complete reached population, including contrary successes, failed and missing nodes and blocked readers. Use Jacquard to preserve the authorized promise and Ada to compose the next guarded continuation. Issue Flash Healing to the responsible epoch using the connected intelligence. Reopen only affected readers under Megistus and retain the original evidence.
 6. **Defer lawfully.** Wright Brothers deferral saves the epoch branch, exact caller, original failure, owner, blockers, remaining allowance and reopening condition. Let healthy independent epochs continue. Restore a deferred epoch only on the current qualifying prerequisite or changed premise; reconcile an uncertain send before retry.
 
+## Swarm delivery and final wire-together epoch
+
+Follow [the swarm delivery contract](references/swarm-delivery.md). Dispatch as many independently eligible epoch workers as the host's actual authorized capacity permits. Freeze common runtime port contracts and root integration Testgen before Featuregen. Every qualified worker returns its exact branch commit, tests, actual artifact and concrete provided/required ports with registrations, subscriptions and return obligations. Horus then executes a distinct final integration epoch, merging accepted branches, wiring each producer to its actual recipient, constructing the complete wire matrix and executing independent root controls. Reaper returns any failed interface to the responsible epoch; Canary and Megistus qualify the actual wiring.
+
 ## 3. Close the round
 
 Reconcile the independent expected graph against actual operations, consumed returns, current qualified tests and branch lineage. Record every open residual. Independently qualify the composed artifact and actual root effect. Archive exact defeated branches with evidence before authorized reduction.
