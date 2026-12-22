@@ -40,3 +40,6 @@ When an applicable God is missing, misrouted or fails to activate, treat that as
 ## Optional local implementation
 
 The repository also has a separately packaged [local reference implementation](../../local-reference/README.md) for hosts that choose a deterministic Python controller. Agent execution of Horus is independent of that implementation.
+
+## CC-01.1 · Own the unfinished convergence occurrence
+On megistus.convergence_stalled run the recovery procedure in [agent execution](references/agent-execution.md) immediately. Keep the caller open through Ada's decision, dispatch, return and actual Megistus read. Treat a separately supported defect through normal settlement. A stall alone cannot settle the obligation.

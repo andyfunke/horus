@@ -15,3 +15,6 @@ This executable utility belongs to Horus's control plane. Use the current workin
 6. Run `report`, `verify` and `trace` as needed. Persist the report snapshot and preserve evidence for handoff. The session may be ephemeral at the end of the commission. Keep its on-disk records while the work is active.
 
 The CLI accepts JSON on stdin. It uses only Python standard library and local storage. The host chooses how to obtain its measurements. It can supply exact receipts from its own tools or invoke this utility directly.
+
+## CC-01.1 · Convergence recovery
+Keep a stalled convergence obligation open. Record attempt history, caller, evidence, program, claim before dispatch, actual effect and resumed read separately. Restore pending claims before retry. A missing receipt requires reconciliation.

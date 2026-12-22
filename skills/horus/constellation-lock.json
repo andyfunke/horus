@@ -3,11 +3,11 @@
   "skills": {
     "canary": {
       "repo": "andyfunke/canary",
-      "commit": "b25b3b69d21ba0a83333c3dafad0a8f4cf41439a",
+      "commit": "7a5ff87f51640497187f454780b13442ece34bd4",
       "files": {
         "SKILL.md": {
           "local": "canary/SKILL.md",
-          "sha256": "66c07fe8f67f121b60eb0eb7bc69d068f94a3af0cdcf1f5f046bc6941932e6f8",
+          "sha256": "96a093889a71655c658729a25585c5cb9051b7a974d399c19b1d938c32ca3257",
           "source_path": "skills/canary/SKILL.md"
         },
         "scripts/canary.py": {
@@ -19,11 +19,11 @@
     },
     "reaper": {
       "repo": "andyfunke/reaper",
-      "commit": "63f9b375803bae2084b99efd9eaa765eb2affd91",
+      "commit": "b072f3148c628b2a761a336b53cf21c295fa1387",
       "files": {
         "SKILL.md": {
           "local": "reaper/SKILL.md",
-          "sha256": "ba8d0a01626cc0a86ba9fa60f1e959edf7c8162ddaf82021e0fc2f1310f10463",
+          "sha256": "b63f64424dc7f8679922c35be197a8d8c50b58dc05aceafdf0876c77400c11e7",
           "source_path": "skills/reaper/SKILL.md"
         },
         "reaper.py": {
