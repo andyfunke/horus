@@ -1,12 +1,14 @@
 # Genesis parameters
 
+**Standard order is code first ([Legis](legis.md)).** Where this document names a Megistus pass or judgment before the final one, or a Reaper inquiry outside Healing, the standard order passes it by rule. Only reds in the central report are healed.
+
 Inherit fields from the nearest enclosing commission or frame. Specialization must remain within granted authority. A missing applicable field holds its dependent action and leaves independent work eligible.
 
 ## Commission
 
 | ID | Required binding |
 |---|---|
-| P01 | Owner, commissioned promise and literal endpoint, authority locator/revision/raw bytes/input manifest, starting source or snapshot, verified Patron and agent-doctrine manifest. |
+| P01 | Owner, commissioned promise and literal endpoint, authority locator/revision/raw bytes/input manifest, starting source or snapshot, verified Patron and doctrine manifest. |
 | P02 | Permitted operations/effects, protected and writable scope, actual tools and connected adapters, actor grants, authorization boundary. |
 | P03 | Current host/product instance and run, origin and lineage evidence. For a same-spec reproduction trial freeze identical literal inputs across generations and adapters. A Genesis commission delivers one parent. A child or grandchild is another standalone native invocation with its own admitted authority; host assistance is separately attributed. |
 | P04 | Independent acceptance owner/examiner and observer/oracle identity and revision, executable controls, expected and forbidden effects, observer availability and failure controls. |
@@ -27,7 +29,7 @@ Resolve the approved revision from the commission's verified registry. The regis
 
 | Patron / skill | Orchestration binding |
 |---|---|
-| Hecate / `triple-hecate` | One specification entry, in Testgen only → capped case tree → test author. A tree enumerator, never used on one fixed thing. |
+| Hecate / `triple-hecate` | One specification entry, in Testgen only → capped case tree → test author. Never used on one fixed thing. |
 | Jacquard / `jacquard` | Obligation scope → examinable contract and recipients → scheduler and construction examiner. |
 | Ada / `lovelace` | Eligible frame and actual outcomes → continuation decision → worker or saved caller. |
 | Megistus / `trismegistus` | Admitted contract and available observations, candidate when present → qualified lowering or repair return → responsible premise or parent join. |
