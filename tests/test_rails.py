@@ -1,5 +1,6 @@
 """One check per rail. Run with PATRONS pointing at the verified dependency directory."""
 import json
+import threading
 import unittest
 
 from stub_host import Stub, Hold, legis_host, manifest, declared
@@ -193,6 +194,76 @@ class ReceiptCheck(Stub):
         message = self.submit('examiner.independent', 'independent_witness', lambda f, r:
                               self.record('witness', f, actor='worker:trismegistus'))
         self.assertIn('not independent', message)
+
+
+class RepairReturn(Stub):
+    CARDS = manifest(('a', 'b', 'c', 'd'), [('a', 'b'), ('b', 'c')])
+
+    def heal_at(self, addresses):
+        """Ada orders a repair of feature a from the named review positions, once each."""
+        pending, frames = list(addresses), []
+
+        def heal(op, f, r):
+            if f['phase'] == 'execute':
+                frames.append(f)
+            if (pending and f['phase'] == 'review'
+                    and (f['operator'], f['scope']) == pending[0]):
+                pending.pop(0)
+                r.update(decision='heal', owner='a', readers=['b', 'c'])
+        self.fault = heal
+        return frames
+
+    def test_every_later_reader_gets_the_repaired_revision(self):
+        self.start(self.CARDS)
+        self.assertEqual(self.attempt(), '')
+        clean = {s: len(self.executed('card:' + s)) for s in 'abcd'}
+        self.calls = []
+        frames = self.heal_at([('megistus.code', 'card:c')])
+        self.start(self.CARDS)
+        self.assertEqual(self.attempt(), '')
+        self.assertEqual(len(self.executed('card:d')), clean['d'], 'untouched card rerun')
+        self.assertGreater(len(self.executed('card:b')), clean['b'], 'reader b not rerun')
+        for f in frames:
+            if f['address'].split('/')[0] in ('Examination', 'Delivery'):
+                self.assertEqual(f.get('producers', {}).get('a'), 'v1.r', f['address'])
+        for key, reads in self.host.state['reads'].items():
+            self.assertNotEqual(reads.get('a'), 'v1', key + ' still stands on the old revision')
+        handed = [f['admitted_inputs']['repair/a'] for f in frames
+                  if 'repair/a' in f.get('admitted_inputs', {})
+                  and f['address'].startswith(('Wiring/', 'Examination/'))]
+        self.assertTrue(handed, 'no later step was handed the repair')
+        self.assertEqual(frames[0]['read_reference'](handed[-1])['revision'], 'v1.r')
+
+    def test_second_repair_starts_from_the_repaired_revision(self):
+        self.heal_at([('megistus.code', 'card:b'), ('megistus.gates', 'ROOT')])
+        self.start(self.CARDS)
+        self.assertEqual(self.attempt(), '')
+        children = list(self.host.state['children'].values())
+        self.assertEqual(sorted(c['original_revision'] for c in children), ['v1', 'v1.r'])
+        self.assertEqual(self.host.state['current'], {'a': 'v1.r.r'})
+
+    def test_lane_still_running_on_the_old_revision_is_discarded_and_rerun(self):
+        started, repaired, asked, held = (threading.Event(), threading.Event(), [], [])
+
+        def race(op, f, r):
+            if f['phase'] == 'execute' and op == 'megistus.code' and f['scope'] == 'card:b' \
+                    and f['address'].startswith(f['job']) and not held:
+                held.append(f.get('producers'))
+                started.set()
+                repaired.wait(30)
+            if f['phase'] == 'review' and f['operator'] == 'megistus.code' \
+                    and f['scope'] == 'card:x' and not asked:
+                started.wait(30)
+                asked.append(1)
+                r.update(decision='heal', owner='a', readers=['b'])
+            if f['phase'] == 'review' and op == 'ada.checkpoint' and f['operator'] == 'ada.rejoin':
+                threading.Timer(0.5, repaired.set).start()
+        self.fault = race
+        self.start(manifest(('a', 'b', 'x'), [('a', 'b')]))
+        self.assertEqual(self.attempt(capacity=3), '')
+        builds = [c for c in self.executed('card:b', 'megistus.code')]
+        self.assertEqual(len(builds), 2, 'stale lane was not rerun')
+        self.assertEqual(self.host.state['reads'][builds[-1][3].rsplit('/', 1)[0]], {'a': 'v1.r'})
 
 
 if __name__ == '__main__':

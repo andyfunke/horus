@@ -93,12 +93,15 @@ class Routes(unittest.TestCase):
         calls=[]
         def repair(op,f,r):
             if f['phase']=='review' and f['address']=='Testgen/card:b/09':
-                calls.append(f['revision'])
+                calls.append((f['revision'],f.get('producers',{}).get('a')))
                 if len(calls)==1:
                     r.update(decision='heal',owner='a',readers=['b'])
         self.mode=repair
         self.host.run()
-        self.assertEqual(calls,['v1','v2'])
+        # The caller keeps its own revision and reads the owner's repaired one.
+        self.assertEqual([r for r,_ in calls],['v1','v1'])
+        self.assertEqual(calls[-1][1],'v2')
+        self.assertEqual(self.host.state['current'],{'a':'v2'})
         self.assertIn(('horus','horus.flash','execute'),self.calls)
 
     def test_missing_ack(self):

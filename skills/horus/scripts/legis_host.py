@@ -29,6 +29,10 @@ class Hold(RuntimeError):
     """Keep this occurrence open for evidence or reconciliation."""
 
 
+class Stale(Hold):
+    """A repair replaced what this return was computed from: discard it and rerun."""
+
+
 def require(test, reason):
     if not test:
         raise Hold(reason)
@@ -107,7 +111,7 @@ class Run:
                               attempts={}, jobs={}, children={}, history=[], deferred={},
                               saved={}, partial=None, complete=False,
                               spend=dict(calls=0, tokens=0), ledger=[],
-                              retry={}, repairs={}, producers=[])
+                              retry={}, repairs={}, producers=[], current={}, reads={}, healed={})
             self.save()
         observer = module(root/'canary/scripts/canary.py')
         self.canonical = observer['canonical']
@@ -227,6 +231,8 @@ class Run:
                      **{k: self.put(node['address'] + '/' + k, v) if k in BY_REFERENCE else v
                         for k, v in context.items()})
         self.local.address = node['address']
+        if getattr(self.local, 'reads', None):
+            frame['producers'] = dict(self.local.reads)
         selection = self.invoke('lovelace','ada.checkpoint',frame,'select')
         require(selection.get('decision') == 'dispatch' and selection.get('imminent')
                 and selection.get('epochal'), 'Ada withheld dispatch')
@@ -269,9 +275,63 @@ class Run:
                 f'{kind} record does not back this {gate or "claim"}')
         return body
 
+    def revision(self, card):
+        return self.state['current'].get(card, self.manifest['authority'])
+
+    def upstream(self, cards):
+        """Every transitive producer of these cards along the declared crossings."""
+        found, queue = set(), list(cards)
+        while queue:
+            card = queue.pop()
+            for e in self.manifest['crossings']:
+                if e['to'] == card and e['from'] not in found:
+                    found.add(e['from'])
+                    queue.append(e['from'])
+        return found
+
+    def reading(self, job, scope, nodes):
+        """The feature revisions a lane is computed from. Admission and test design read none."""
+        if job == next(iter(self.execution['after'])) or any(
+                n['operator'] == 'megistus.root_integration_testgen' for n in nodes):
+            return {}
+        kind, _, name = scope.partition(':')
+        if kind == 'card':
+            cards = self.upstream([name]) - {name}
+        elif kind == 'edge':
+            edge = self.entry(scope)['crossing']
+            cards = {edge['from'], edge['to']} | self.upstream([edge['from'], edge['to']])
+        else:
+            cards = set(self.manifest['cards'])
+        return {c: self.revision(c) for c in sorted(cards)}
+
+    def outdated(self, reads):
+        return any(self.revision(card) != seen for card, seen in reads.items())
+
+    def invalidate(self, caller):
+        """Drop every result computed from a replaced revision, except the suspended caller's."""
+        with self.lock:
+            for key, reads in list(self.state['reads'].items()):
+                if key == caller or not self.outdated(reads):
+                    continue
+                self.discard(key)
+            self.save()
+
+    def discard(self, key):
+        with self.lock:
+            dropped = [a for a in self.state['accepted'] if a.rsplit('/', 1)[0] == key]
+            for address in dropped:
+                del self.state['accepted'][address]
+            if dropped:
+                self.state['jobs'].pop(key.split('/')[0], None)
+            self.state['saved'].pop(key, None)
+            self.state['reads'].pop(key, None)
+
     def accept(self, frame, result):
         op = frame['operator']
         require(result.get('current') is True, 'stale receipt')
+        kind, _, card = frame.get('scope', '').partition(':')
+        if kind == 'card' and frame['revision'] != self.revision(card):
+            raise Stale('revision replaced during ' + frame['address'])
         if op in self.guards['tiers']:
             require(result.get('tiers') == self.guards['tiers'][op], 'incomplete tiers')
         if op == 'hecate.reduce':
@@ -327,14 +387,16 @@ class Run:
                     'repair limit reached: ' + str(request['owner']))
             self.state['repairs'][request['owner']] = done + 1
         caller = {k:parent[k] for k in ('identity','ticket','attempt','address','operator')}
-        child = dict(run=uuid4().hex, caller=caller, owner=request['owner'],
-                     original_revision=parent['revision'], readers=request['readers'])
+        # Every repair starts from, and updates, the owner's current revision.
+        owner, original = request['owner'], self.revision(request['owner'])
+        child = dict(run=uuid4().hex, caller=caller, owner=owner,
+                     original_revision=original, readers=request['readers'])
         program = self.compile(dict(self.manifest, healing=child))
         with self.lock:
             self.state['children'][child['run']] = child
             self.save()
         context = dict(caller=caller, fault=parent['result'], child=child)
-        outputs = self.lane(program['nodes'], child['run'], parent['revision'], context)
+        outputs = self.lane(program['nodes'], child['run'], original, context)
         end = program['nodes'][-1]
         ret = outputs[end['address']]
         require(end['resume']['consumed_ticket'] == caller['ticket'] and
@@ -342,8 +404,22 @@ class Run:
                 ret.get('caller_ticket') == caller['ticket'] and
                 ret.get('healing_run') == child['run'], 'wrong healing return')
         with self.lock:
+            if self.revision(owner) != original:
+                raise Stale('another repair landed first: ' + owner)
             self.state['children'][child['run']]['returned'] = ret['evidence']
+            self.state['current'][owner] = ret['revision']
+            for node in program['nodes']:
+                if node['operator'] == 'horus.flash':
+                    # Readers are handed the repair itself, not only its revision number.
+                    self.state['healed'][owner] = self.put('repair/' + owner,
+                                                           outputs[node['address']])
             self.save()
+        key, reads = getattr(self.local, 'lane', None), getattr(self.local, 'reads', None)
+        self.invalidate(key)
+        if reads is not None:
+            # The suspended caller resumes on the repaired revisions.
+            reads.update({card: self.revision(card) for card in reads})
+            self.state['reads'][key] = dict(reads)
         return ret
 
     def lane(self, nodes, run, revision, context, saved=None):
@@ -380,7 +456,9 @@ class Run:
             elif action == 'heal':
                 require('caller' not in context and 'branch' not in context, 'settle in existing caller')
                 ret = self.heal(frame, review)
-                revision = ret['revision']
+                # Only the owner's own lane adopts the repaired revision as its own.
+                if n['scope'] == 'card:' + review['owner']:
+                    revision = ret['revision']
                 context = dict(context, resumed_from=frame['ticket'], repair=ret)
             elif action == 'repeat':
                 require(review.get('counterexample'), 'missing counterexample')
@@ -507,16 +585,32 @@ class Run:
 
     def work(self, key, nodes, run, revision, context):
         self.local.lane, self.local.address = key, nodes[0]['address']
+        job, _, scope = key.partition('/')
+        with self.lock:
+            self.local.reads = self.reading(job, scope, nodes)
+            self.state['reads'][key] = dict(self.local.reads)
+            if scope.startswith('card:'):
+                revision = self.revision(scope[5:])
         try:
             results = self.lane(nodes, run, revision, context, saved=key)
+        except Stale:
+            with self.lock:
+                for ticket, row in list(self.state['active'].items()):
+                    if row['lane'] == key:
+                        del self.state['active'][ticket]
+                self.discard(key)
+                self.save()
         except Hold as error:
             self.defer(key, self.local.address, str(error), False)
         else:
             with self.lock:
-                self.state['accepted'].update(results)
+                if self.outdated(self.local.reads):
+                    self.discard(key)
+                else:
+                    self.state['accepted'].update(results)
                 self.save()
         finally:
-            self.local.lane = None
+            self.local.lane, self.local.reads = None, None
 
     def context(self, lanes, job, scope):
         prior = self.execution['after'][job]
@@ -537,6 +631,10 @@ class Run:
                       for p in own + sorted(last.values())}
         else:
             inputs = self.bundle(admitted)
+        for card, reference in self.state['healed'].items():
+            if kind not in ('card', 'edge') or card in self.upstream([name]) | {name} or (
+                    kind == 'edge' and card in self.reading(job, scope, lanes[job][scope])):
+                inputs[reference['address']] = reference
         return dict(predecessors={j: self.put(j + '/admission', a)
                                   for j, a in self.state['jobs'].items()},
                     admitted_inputs=inputs)
