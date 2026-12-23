@@ -1,5 +1,7 @@
 # Agent-operated execution procedure
 
+**Standard order is code first ([Legis](legis.md)).** Where this document names a Megistus pass or judgment before the final one, or a Reaper inquiry outside Healing, the standard order passes it by rule. Only reds in the central report are healed.
+
 Use [Legis dispatch](legis.md) for every construction and Healing occurrence. Legis determines instruction order, Ada selects and consumes continuations, and Horus owns dispatch. The procedures below define the work at those positions. Preserve the compiled job barriers.
 
 Every phase is an actual action the acting Horus agent must carry out or commission. A plan, explanation or asserted qualification never substitutes for its executed operation and observed recipient. Bind the [commission parameters](genesis-round.md) first.

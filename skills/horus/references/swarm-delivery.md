@@ -1,5 +1,7 @@
 # Epochal swarm delivery and final wire-together epoch
 
+**Standard order is code first ([Legis](legis.md)).** Where this document names a Megistus pass or judgment before the final one, or a Reaper inquiry outside Healing, the standard order passes it by rule. Only reds in the central report are healed.
+
 Horus owns the swarm roster, actual capacity, leases and acceptance. Use the host's available parallel-agent and worker facilities. The standard is 4 parallel workers that scale up with ready work; a single runner is the supported exception ([Swarm width](legis.md)). Fill all independently eligible authorized slots within the shared allowance, actual context capacity and exclusive writable scopes. Start a card's Featuregen as soon as its own frozen tests and the port contract are admitted; do not wait for another card's tests. Wiring waits for the whole Build job. Allocate newly eligible work whenever a slot settles. Record actual workers, dispatch, acknowledgment, returns, elapsed time, costs, missing and held slots. Only observed concurrent execution earns concurrency credit.
 
 ## Before dispatch: freeze common interfaces and root integration tests
