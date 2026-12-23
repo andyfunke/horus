@@ -65,6 +65,13 @@ class Stub(unittest.TestCase):
         self.records[ref] = dict(sha256=hashlib.sha256(raw).hexdigest(), bytes=raw)
         return ref
 
+    def wrote(self, f):
+        """A real file for a position that writes one."""
+        path = self.workspace/'files'/(f['address'].replace('/', '__').replace(':', '-') + '.txt')
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(f['address'] + ' ' + f['revision'])
+        return str(path)
+
     def tree(self, f, tree):
         raw = json.dumps(tree).encode()
         ref = f'cases-{len(self.records)}'
@@ -83,6 +90,9 @@ class Stub(unittest.TestCase):
                  authorization='fixture', preservation=True,
                  current_expansion=True, search_exhausted=True, actor=f'worker:{actor}',
                  **dict.fromkeys(guards['megistus'], 'PASS'))
+        if 'report_files' in f:
+            r['files'] = [] if op in ('horus.wire', 'megistus.gate_repair', 'horus.flash') \
+                else [self.wrote(f)]
         if op == 'megistus.gate_repair':
             r.update(actor='worker:repairer', value='repair ' + f['ticket'], changed=['one file'])
         if phase == 'select':

@@ -43,6 +43,10 @@ class Routes(unittest.TestCase):
                  revision=f['revision'], 
                  authorization='fixture', preservation=True, current_expansion=True,
                  search_exhausted=True, actor=actor, **dict.fromkeys(self.host.guards['megistus'],'PASS'))
+        if 'report_files' in f:
+            path = Path(self.temp.name)/('wrote-%d' % len(self.calls))
+            path.write_text(f['address'])
+            r['files'] = [str(path)] if op.startswith('megistus.') and 'repair' not in op else []
         if f['phase']=='select':
             r['decision']='dispatch'
         if f['phase']=='execute' and op=='hecate.enumerate':
