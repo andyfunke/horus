@@ -13,7 +13,7 @@ This is the construction entry point. Keep Horus as supervisor. Load the pinned 
 
 ## Callable binding
 
-The [host bridge](../scripts/legis_host.py) implements this ordering in Python. Pass the verified package directory, manifest, fresh session directory and a trusted host callable to Run. Call run(capacity) with the authorized concurrency. A callback must be thread-safe at capacity above one. Chiron supplies the verified package and procedure paths. Other hosts implement the same protocol with their native agent tools and disclose any missing mechanical enforcement.
+The [host bridge](../scripts/legis_host.py) implements this ordering in Python. Pass the verified package directory, manifest, fresh session directory and a trusted host callable to Run. Call run() for the standard swarm, or run(capacity) with the most the host can run at once (see Swarm width). A callback must be thread-safe. Chiron supplies the verified package and procedure paths. Other hosts implement the same protocol with their native agent tools and disclose any missing mechanical enforcement.
 
 The callable receives (actor, operator, frame). Resolve the supplied procedure, execute it and return JSON-safe evidence references. Every response echoes the ticket and includes evidence and consumed=true. Ada select returns decision=dispatch plus imminent and epochal predictions. During execute the recipient calls frame['read_instruction']() once to acquire the selection before acting. Return output matching the declared port, value, current and revision. Attach the applicable guard fields from Legis.json. Gate claim equals the instruction address. Canary returns reader and receipt at actual read, matrix and closing clear at settlement. Flash returns the new revision. Rejoin returns caller_ticket and healing_run.
 
@@ -23,7 +23,7 @@ An independent examination attaches independent_witness to its report. Delivery 
 
 ## Configure a host
 
-Run(patrons_dir, manifest, session_dir, act, record=..., tools=..., binding=..., settings=..., reconcile=..., resume=False). Then run(capacity), or resume(capacity) on a session started earlier. act(actor, operator, frame) is described above. Without record and tools the run holds.
+Run(patrons_dir, manifest, session_dir, act, record=..., tools=..., binding=..., settings=..., reconcile=..., resume=False). Then run(), or resume() on a session started earlier; both take the optional capacity. act(actor, operator, frame) is described above. Without record and tools the run holds.
 
 **tools(actor, operator)** returns the names of every tool the worker for this position actually holds. Nothing returned means refused. The allow-list is settings shell_tools, file_tools and return_tools. Only operators in settings shell_operators may hold a shell. If your host names tools differently, set shell_tools and file_tools to its names. binding[operator]['tools'] can narrow the list and cannot widen it. A refusal does not remove a tool: start each worker with only these tools, so their definitions never enter its context.
 
@@ -37,7 +37,15 @@ Run(patrons_dir, manifest, session_dir, act, record=..., tools=..., binding=...,
 
 **Stall and deadline.** Call frame['activity']('token') while a worker generates and frame['activity']('tool') while it runs a tool or test. Silence for stall_seconds (30) marks a stall. A tool run is bounded by binding[operator]['deadline'] in seconds, so declare one for every shell operator. Set stall_seconds to None only where tokens cannot be observed. reconcile(ticket, row) returns True once you know what a stalled or interrupted send did.
 
-**Concurrency, limits and spend.** act must be safe at your capacity. On a provider limit raise Run.RateLimit(retry_after, sent=False) only if nothing was sent. An allowance in the manifest needs binding[operator]['input'] and ['output'] maxima, and replies report usage {input, output}.
+**Swarm width.** The standard is 4 parallel workers. Whenever 4 or more steps are ready, at least 4 run; when fewer are ready, all of them run; a slot refills as soon as its worker returns, without waiting for a round. A host that states no width gets this standard.
+
+**Scaling up.** The swarm starts at 4 and adds one slot each time a worker returns cleanly while another step is waiting for a slot, up to the host's capacity, or 28 (setting `swarm_ceiling`) when the host states none.
+
+**Provider limit.** The limit halves the slots, which may take the swarm below 4; the run records that in `notes`. After a limit it adds one slot only after as many clean returns as there are slots, and records when it is back to 4.
+
+**Single runner.** A host that serves one request at a time is supported. Declare it (`capacity=1`), or raise Run.Busy() when a second request cannot be taken and nothing was sent, or queue requests silently: a queued step raises no stall alarm while an earlier one is producing. The run settles to one worker, carries on in dependency order with the same gates, receipts and results, and notes `single runner` once. If it dropped to one mid-run, it tries two again after 4 clean returns (doubling the wait each time it drops) and scales up if the host takes them. Hosts with 2 or 3 run at their width. The ledger records each worker's `start` and `end`.
+
+**Limits and spend.** act must be safe when called in parallel. On a provider limit raise Run.RateLimit(retry_after, sent=False) only if nothing was sent. An allowance in the manifest needs binding[operator]['input'] and ['output'] maxima, and replies report usage {input, output}.
 
 **Frames.** Payloads arrive as {address, sha256} references: frame['read_reference'](reference) opens one.
 

@@ -5,7 +5,7 @@ import json
 import os
 import threading
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
 from uuid import uuid4
 
@@ -20,6 +20,8 @@ SETTINGS = dict(
     provider_retry_limit=5,     # provider-limit retries of one send
     case_limit=40,              # leaves kept from one Hecate enumeration
     case_bytes=8_000,           # size of the kept case tree
+    swarm_floor=4,              # the standard width: this many run whenever this many are ready
+    swarm_ceiling=28,           # the most the swarm scales up to
     # A worker may hold these tools and no others, under whichever names its host uses.
     shell_tools=('shell', 'Bash'),
     file_tools=('filesystem', 'Read', 'Write', 'Edit'),
@@ -57,6 +59,10 @@ class RateLimit(Exception):
     def __init__(self, retry_after=0, sent=True):
         super().__init__('provider limit')
         self.retry_after, self.sent = retry_after, sent
+
+
+class Busy(Exception):
+    """The host serves one request at a time and could not take this one. Nothing was sent."""
 
 
 class Stale(Hold):
@@ -159,6 +165,7 @@ def module(path):
 
 class Run:
     RateLimit = RateLimit
+    Busy = Busy
 
     def __init__(self, directory, manifest, workspace, act, *, resume=False, reconcile=None,
                  settings=None, binding=None, record=None, tools=None, slices=None):
@@ -180,7 +187,11 @@ class Run:
         self.local = threading.local()
         # Concurrency halves on a provider limit and recovers one slot per clean window.
         self.capacity = self.limit = 1
-        self.busy = self.clean = 0
+        self.busy = self.clean = self.waiting = 0
+        self.limited = False          # a provider limit changes how the swarm grows back
+        self.calls_in_flight = []     # stall clocks, to tell a queued worker from a silent one
+        self.parallel = False         # two workers have been seen producing at once
+        self.alone, self.probe_after = False, 0   # dropped to one mid-run; when to try two again
         self.slots = threading.Condition()
         self.lock = threading.RLock()
         self.directory = Path(workspace)
@@ -372,12 +383,18 @@ class Run:
         deadline = self.binding.get(op, {}).get('deadline')
         if limit is None and deadline is None:
             return self.act(actor, op, request)
-        state = dict(last=time.monotonic(), tool=None)
+        state = dict(last=time.monotonic(), tool=None, held=False, ahead=[], first=None, end=None)
         if op == 'horus.run_suite':
             state['tool'] = state['last']
         done, outcome = threading.Event(), {}
 
         def activity(kind='token'):
+            now = time.monotonic()
+            if state['first'] is None:
+                state['first'] = now
+            elif any(o['end'] is None and o['first'] is not None and o['last'] > state['first']
+                     for o in state['ahead']):
+                self.parallel = True      # both went on producing side by side
             state['last'] = time.monotonic()
             state['tool'] = (state['tool'] or state['last']) if kind == 'tool' else None
 
@@ -386,47 +403,129 @@ class Run:
                 outcome['reply'] = self.act(actor, op, request)
             except BaseException as error:
                 outcome['error'] = error
+            state['end'] = time.monotonic()
             done.set()
 
         request['activity'] = activity
+        with self.slots:
+            state['ahead'] = list(self.calls_in_flight)
+            self.calls_in_flight.append(state)
         threading.Thread(target=run, daemon=True).start()
-        step = min(v for v in (limit, deadline, 1) if v is not None) / 10
-        while not done.wait(step):
-            now = time.monotonic()
-            if deadline is not None and state['tool'] is not None:
-                if now - state['tool'] > deadline:
-                    raise Uncertain('stalled: deadline passed in ' + op)
-            elif limit is not None and now - state['last'] > limit:
-                raise Uncertain('stalled: no tokens from ' + op)
-        if 'error' in outcome:
-            raise outcome['error']
-        return outcome['reply']
+        try:
+            step = min(v for v in (limit, deadline, 1) if v is not None) / 10
+            while not done.wait(step):
+                now = time.monotonic()
+                if state['first'] is None and limit is not None and any(
+                        o['first'] is not None and o['end'] is None and now - o['last'] <= limit
+                        for o in state['ahead']):
+                    # Nothing from this call yet while an earlier one is producing: it may be queued.
+                    state['last'], state['held'] = now, True
+                if deadline is not None and state['tool'] is not None:
+                    if now - state['tool'] > deadline:
+                        raise Uncertain('stalled: deadline passed in ' + op)
+                elif limit is not None and now - state['last'] > limit:
+                    raise Uncertain('stalled: no tokens from ' + op)
+            if 'error' in outcome:
+                raise outcome['error']
+            return outcome['reply']
+        finally:
+            # Silent until every call ahead of it had returned: the host runs one at a time.
+            if state['held'] and not self.parallel and state['first'] is not None and all(
+                    o['end'] is not None and o['end'] <= state['first'] + step
+                    for o in state['ahead']):
+                self.single('the host serves one request at a time')
+            state['end'] = state['end'] or time.monotonic()
+            with self.slots:
+                self.calls_in_flight.remove(state)
 
-    def send(self, actor, op, request):
+    def note(self, text):
+        """A plain line in the run record."""
+        with self.lock:
+            self.state.setdefault('notes', []).append(dict(at=time.time(), note=text))
+
+    def single(self, why):
+        """Carry on with one worker. Said once; a wider host is tried again later."""
+        with self.slots:
+            self.limit, self.clean = 1, 0
+            if not self.alone:
+                self.alone = True
+                # Each new drop waits twice as long before trying two again.
+                self.probe_after = max(self.settings['swarm_floor'], self.probe_after * 2)
+            self.slots.notify_all()
+        self.say_single(why)
+
+    def say_single(self, why):
+        if not any(n['note'].startswith('single runner') for n in self.state.get('notes', [])):
+            self.note('single runner: ' + why)
+
+    @staticmethod
+    def refused(request):
+        """Nothing was sent, so the next try of this ticket may read its instruction again."""
+        read = request.get('read_instruction')
+        if read:
+            read.again = True
+
+    def floor(self):
+        return min(self.settings['swarm_floor'], self.capacity)
+
+    def grow(self):
+        """One more slot after a clean return: at once while steps wait for one, until a
+        provider limit; after that, only after a clean return for every slot in use."""
+        with self.slots:
+            self.clean += 1
+            if self.alone:
+                due = self.waiting and self.clean >= self.probe_after
+            else:
+                due = (self.waiting and not self.limited) or (self.limited and self.clean >= self.limit)
+            if not due or self.limit >= self.capacity:
+                return
+            self.alone = False
+            below = self.limit < self.floor()
+            self.limit, self.clean = self.limit + 1, 0
+            back = below and self.limit >= self.floor()
+            self.slots.notify_all()
+        if back:
+            self.note(f'swarm back to {self.floor()} after the provider limit')
+
+    def shrink(self):
+        with self.slots:
+            self.limit, self.clean, self.limited = max(1, self.limit // 2), 0, True
+            below, width = self.limit < self.floor(), self.limit
+        if below:
+            self.note(f'provider limit: swarm below {self.floor()}, at {width}')
+
+    def send(self, actor, op, request, row):
         """Queue for a slot; retry the same ticket only when nothing was sent."""
         retries = 0
         while True:
             with self.slots:
+                self.waiting += 1
                 self.slots.wait_for(lambda: self.busy < self.limit)
+                self.waiting -= 1
                 self.busy += 1
+            row['start'] = time.time()
+            delay = 0
             try:
                 reply = self.dispatch(actor, op, {k: v if callable(v) else copy.deepcopy(v)
                                                   for k, v in request.items()})
+            except Busy:
+                self.refused(request)
+                # Not a fault and not a retry spent: take the step again when the slot is free.
+                self.single('the host could not take a second request')
+                delay = 0.05
             except RateLimit as error:
-                with self.slots:
-                    self.limit, self.clean = max(1, self.limit // 2), 0
+                self.shrink()
                 if error.sent:
                     raise Uncertain('provider limit after send: ' + op) from None
+                self.refused(request)
                 require(retries < self.settings['provider_retry_limit'],
                         'provider limit: retries spent on ' + op)
                 retries, delay = retries + 1, error.retry_after
             else:
-                with self.slots:
-                    self.clean += 1
-                    if self.clean >= self.limit and self.limit < self.capacity:
-                        self.limit, self.clean = self.limit + 1, 0
+                self.grow()
                 return reply
             finally:
+                row['end'] = time.time()
                 with self.slots:
                     self.busy -= 1
                     self.slots.notify_all()
@@ -456,7 +555,7 @@ class Run:
                 recipient=actor, operator=op, phase=phase, revision=frame['revision'],
                 lane=getattr(self.local, 'lane', None))
             self.save()
-        reply = self.send(actor, op, request)
+        reply = self.send(actor, op, request, row)
         self.settle_usage(row, reply)
         require(isinstance(reply, dict) and reply.get('ticket') == frame['ticket']
                 and reply.get('evidence') and reply.get('consumed') is True,
@@ -533,7 +632,11 @@ class Run:
         observed = []
 
         def read_instruction():
+            if observed and read_instruction.again:
+                read_instruction.again = False
+                return json.loads(raw)
             require(not observed, 'duplicate instruction read')
+            read_instruction.again = False
             observed.append(self.canary.observe_read(ticket, 'ada.checkpoint', attempt,
                                                      raw, site='instruction'))
             return json.loads(raw)
@@ -896,14 +999,15 @@ class Run:
             self.retire(frame,result,'rule' if review.get('by_rule') else action)
         return outputs
 
-    def run(self, capacity=1):
+    def run(self, capacity=None):
+        """capacity is how many workers the host can run at once; unstated means it can scale."""
         with self.lock:
             require(not self.state.get('started'), 'reconcile existing run')
             self.state['started'] = True
             self.save()
         return self.drive(capacity)
 
-    def resume(self, capacity=1):
+    def resume(self, capacity=None):
         """Skip accepted work; rerun deferred and waiting lanes at their saved position."""
         with self.lock:
             require(self.state.get('started') and not self.state['complete'], 'nothing to resume')
@@ -1093,8 +1197,14 @@ class Run:
         run = self.manifest['execution']
         rev = self.manifest['authority']
         lanes = self.lanes()
-        self.capacity = self.limit = capacity
-        with ThreadPoolExecutor(max_workers=capacity) as pool:
+        ceiling = self.settings['swarm_ceiling']
+        self.capacity = max(1, min(capacity or ceiling, ceiling))
+        self.limit, self.limited, self.alone, self.probe_after = self.floor(), False, False, 0
+        if self.capacity == 1:
+            self.say_single('the host states a width of 1')
+        # One thread per lane that could be in flight; the slots decide how many calls run.
+        with ThreadPoolExecutor(max_workers=max(ceiling, self.capacity)) as pool:
+            flying = {}
             while True:
                 waiting, progressed = set(), False
                 for job, prior in self.execution['after'].items():
@@ -1103,14 +1213,16 @@ class Run:
                         grew = False
                         for scope, nodes in lanes[job].items():
                             key = job + '/' + scope
-                            if key in waiting or key in self.state['deferred'] or self.done(nodes):
+                            if key in waiting or key in self.state['deferred'] or self.done(nodes) \
+                                    or key in flying.values():
                                 continue
                             if self.blocked(lanes, job, scope, waiting):
                                 waiting.add(key)
                                 grew = True
                     for scope, nodes in lanes[job].items():
                         key = job + '/' + scope
-                        if key in waiting or key in self.state['deferred'] or self.done(nodes):
+                        if key in waiting or key in self.state['deferred'] or self.done(nodes) \
+                                or key in flying.values():
                             continue
                         if scope == 'CUT':
                             # Settle starts once every lane it waits on is terminal.
@@ -1124,9 +1236,13 @@ class Run:
                         with self.lock:
                             prepared = [(key, nodes, self.context(lanes, job, scope, waiting))
                                         for key, scope, nodes in ready]
-                        futures = [pool.submit(self.follow, lanes, key, nodes, run, rev, context)
-                                   for key, nodes, context in prepared]
-                        for future in futures:
+                        for key, nodes, context in prepared:
+                            future = pool.submit(self.follow, lanes, key, nodes, run, rev, context)
+                            flying[future] = key
+                    if flying:
+                        # Refill as each lane returns, without waiting for the others.
+                        for future in wait(flying, return_when=FIRST_COMPLETED).done:
+                            del flying[future]
                             future.result()
                         progressed = True
                         break

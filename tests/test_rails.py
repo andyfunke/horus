@@ -464,6 +464,171 @@ class Export(Stub):
         self.assertEqual((self.workspace/'CanaryBox.json').read_bytes(), before)
 
 
+class Width(Stub):
+    """The swarm: four as standard, scaling up, single inference as the exception."""
+
+    CARDS = [f'c{i}' for i in range(10)]
+
+    def swarm(self, width=None, pause=0.02, **options):
+        running, peak, first = [0], [0], []
+        lock = threading.Lock()
+
+        def watch(op, f, r):
+            with lock:
+                running[0] += 1
+                peak[0] = max(peak[0], running[0])
+                first.append(running[0])
+            time.sleep(pause)
+            with lock:
+                running[0] -= 1
+        self.fault = watch
+        self.start(manifest(self.CARDS, []), **options)
+        message = self.attempt(**({} if width is None else dict(capacity=width)))
+        return message, peak[0]
+
+    def notes(self):
+        return [n['note'] for n in self.host.state.get('notes', [])]
+
+    def test_with_no_width_it_starts_at_four_and_scales_up(self):
+        message, peak = self.swarm(pause=0.15)
+        self.assertEqual(message, '')
+        self.assertGreater(peak, 4)
+        self.assertLessEqual(peak, 28)
+        self.assertEqual(self.notes(), [])
+        rows = self.host.state['ledger']
+        self.assertTrue(all(row['end'] >= row['start'] for row in rows))
+
+    def test_every_width_accepts_the_same_steps(self):
+        found = {}
+        for width in (1, 3, 4, 28):
+            message, peak = self.swarm(width)
+            self.assertEqual(message, '', width)
+            self.assertLessEqual(peak, width)
+            self.assertGreaterEqual(peak, min(width, 4) if width < 28 else 4)
+            found[width] = sorted(self.host.state['accepted'])
+        self.assertEqual(found[1], found[3])
+        self.assertEqual(found[1], found[4])
+        self.assertEqual(found[1], found[28])
+
+    def test_one_runner_holds_resumes_and_says_so_once(self):
+        def held(op, f, r):
+            if op == 'megistus.test_gate' and f['scope'] == 'card:c2':
+                r['G2'] = 'MISSING_EVIDENCE'
+        workspace = Path(self.temp.name)/'one'
+        self.fault = held
+        self.start(manifest(self.CARDS, [('c0', 'c1')]), workspace=workspace)
+        self.assertIn('partial', self.attempt(capacity=1))
+        self.assertEqual(sum(n.startswith('single runner') for n in self.notes()), 1)
+        self.fault = None
+        self.start(manifest(self.CARDS, [('c0', 'c1')]), workspace=workspace, resume=True)
+        self.host.resume(1)
+        self.assertTrue(self.host.complete)
+
+    def test_a_slow_worker_does_not_hold_back_the_rest(self):
+        ended = {}
+        release = threading.Event()
+
+        def slow(op, f, r):
+            if op == 'megistus.lower_code':
+                if f['scope'] == 'card:c0':
+                    release.wait(20)
+                    ended['others'] = len(ended.get('cards', ()))
+                else:
+                    ended.setdefault('cards', set()).add(f['scope'])
+                    if len(ended['cards']) == len(self.CARDS) - 1:
+                        release.set()
+        self.fault = slow
+        self.start(manifest(self.CARDS, []))
+        self.assertEqual(self.attempt(capacity=4), '')
+        self.assertEqual(ended['others'], len(self.CARDS) - 1)
+
+    def test_a_host_that_cannot_take_a_second_settles_to_one_and_loses_nothing(self):
+        busy = threading.Lock()
+        self.start(manifest(self.CARDS, []))
+        act = self.host.act
+
+        def one_at_a_time(actor, op, f):
+            if not busy.acquire(blocking=False):
+                raise self.host.Busy()
+            try:
+                time.sleep(0.002)
+                return act(actor, op, f)
+            finally:
+                busy.release()
+        self.host.act = one_at_a_time
+        self.assertEqual(self.attempt(), '')
+        self.assertEqual(self.notes(), ['single runner: the host could not take a second request'])
+        done = [(c[3], c[1]) for c in self.calls if c[2] == 'execute']
+        self.assertEqual(len(done), len(set(done)))
+
+    def test_a_host_that_drops_to_one_and_recovers_is_widened_again(self):
+        lock, running, after = threading.Lock(), [0], []
+        calls = []
+
+        def op_(op, f, r):
+            time.sleep(0.01)
+        self.fault = op_
+        self.start(manifest(self.CARDS, []))
+        act = self.host.act
+
+        def narrow_then_wide(actor, op, f):
+            with lock:
+                calls.append(op)
+                if len(calls) < 20 and running[0]:
+                    calls.pop()
+                    raise self.host.Busy()
+                running[0] += 1
+                if len(calls) > 20:
+                    after.append(running[0])
+            try:
+                return act(actor, op, f)
+            finally:
+                with lock:
+                    running[0] -= 1
+        self.host.act = narrow_then_wide
+        self.assertEqual(self.attempt(), '')
+        self.assertGreaterEqual(max(after), 4)
+        self.assertEqual(sum(n.startswith('single runner') for n in self.notes()), 1)
+
+    def test_three_ready_steps_all_run(self):
+        together = threading.Barrier(3, timeout=10)
+
+        def meet(op, f, r):
+            if op == 'megistus.lower_code':
+                together.wait()
+        self.fault = meet
+        self.start(manifest(['a', 'b', 'c'], []))
+        self.assertEqual(self.attempt(), '')
+
+    def test_a_silently_queuing_host_raises_no_stall_alarm(self):
+        queue_ = threading.Lock()
+        self.start(manifest(self.CARDS[:4], []), settings=dict(stall_seconds=0.2))
+        act = self.host.act
+
+        def queued(actor, op, f):
+            with queue_:
+                f.get('activity', lambda: None)()
+                time.sleep(0.06)
+                f.get('activity', lambda: None)()
+                return act(actor, op, f)
+        self.host.act = queued
+        self.assertEqual(self.attempt(), '')
+        self.assertIn('single runner: the host serves one request at a time', self.notes())
+
+    def test_a_provider_limit_drops_below_four_records_it_and_climbs_back(self):
+        limited = []
+
+        def limit(op, f, r):
+            if op == 'megistus.lower_code' and len(limited) < 3:
+                limited.append(op)
+                raise self.host.RateLimit(retry_after=0, sent=False)
+        self.fault = limit
+        self.start(manifest(self.CARDS, []))
+        self.assertEqual(self.attempt(), '')
+        self.assertTrue(any(n.startswith('provider limit: swarm below 4') for n in self.notes()))
+        self.assertIn('swarm back to 4 after the provider limit', self.notes())
+
+
 class NoOtherEnumeration(Stub):
     def test_every_other_step_is_told_not_to_enumerate(self):
         seen = []
