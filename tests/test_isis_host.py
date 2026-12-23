@@ -107,5 +107,26 @@ class IsisHost(Stub):
         self.assertEqual(opened, [('isis/abc123', body)])
 
 
+    def test_start_refuses_before_writing_anything(self):
+        for args in ((None, self.base, 'x'), (str(self.repo), 'f' * 40, 'x'), (str(self.repo), self.base, '  ')):
+            with self.assertRaises(Exception) as caught:
+                self.host.start_isis(*args, workers=None)
+            self.assertEqual(type(caught.exception).__name__, 'Refused')
+        self.assertEqual(self.host.state.get('isis_nodes'), None)
+
+    def test_coach_asks_lovelace_through_the_review_call_and_returns_her_decision(self):
+        def fault(op, f, r):
+            if op == 'ada.checkpoint' and f['phase'] == 'review' and 'isis' in f:
+                r.update(decision='heal', choice=dict(kind='patch', operand='cli.py::add'))
+        self.fault = fault
+        ctx = SimpleNamespace(patch='abc123')
+        frame = dict(caller='isis', occurrence='abc123:red:1', tries=1, cause='red', evidence=[], spent=[],
+                     permitted=['patch'], limit=3, ruling=None, commission=None)
+        answer = self.host.coach(ctx, frame)
+        self.assertEqual(answer['decision'], 'heal')
+        self.assertEqual(answer['choice']['operand'], 'cli.py::add')
+        self.assertIn(('lovelace', 'ada.checkpoint', 'review'), [c[:3] for c in self.calls])
+
+
 if __name__ == '__main__':
     unittest.main()

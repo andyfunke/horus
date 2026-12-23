@@ -38,6 +38,12 @@ class IsisHost:
 
     # -- the AST: one node per record, a superseding node is the same address with attempt + 1 --------
 
+    @staticmethod
+    def module(path):
+        scope = {'__file__': str(path), '__name__': 'isis_bound'}
+        exec(compile(Path(path).read_bytes(), str(path), 'exec'), scope)
+        return scope
+
     def isis_kind(self, kind):
         if kind not in NODE_KINDS and not kind.startswith(NODE_PREFIXES):
             raise Refused(f'unknown node kind {kind}')
@@ -93,6 +99,32 @@ class IsisHost:
         if entry.get('kind') == 'isis':
             value, _ = self.isis_latest('isis/mail', entry['name'])
             self.isis_node('isis/mail', entry['name'], dict(value or {}, read_at=int(time.time())))
+
+    # -- start and coach (W1, W16) ----------------------------------------------------------------
+
+    def start_isis(self, repo, base, request, workers, open_pr=None, spec=None):
+        """Refuse a missing repo, an unresolved base or an empty request before anything is written; then run
+        the rail from the bound Legis `isis.py`. Returns its result; a Held record has been mailed already."""
+        if not repo or not Path(repo).is_dir():
+            raise Refused('start_isis: no repository')
+        if not request or not str(request).strip():
+            raise Refused('start_isis: empty request')
+        if git(repo, 'rev-parse', '--verify', f'{base}^{{commit}}', check=False).strip() == '':
+            raise Refused('start_isis: the base does not resolve')
+        rail = self.module(self.scripts / 'isis.py')
+        ctx = rail['Ctx'](repo, base, request, self, workers, spec=spec, open_pr=open_pr)
+        return rail['run'](ctx)
+
+    def coach(self, ctx, frame):
+        """Ask Lovelace for the one next move at a failed try. She is invoked as ada.checkpoint in phase review
+        through the host's `invoke`, so the usual permit, reserve and ledger rules apply. Returns her decision
+        with the choice she names; code in `isis.py` validates and spends it."""
+        seed = hashlib.sha256((frame['occurrence'] + str(frame['tries'])).encode()).hexdigest()
+        call = dict(ticket='isis-' + seed[:16], run=f'isis/{ctx.patch}', address=f"isis/{frame['occurrence']}",
+                    attempt=frame['tries'], revision=seed[16:32], operator='ada.checkpoint', recipient='lovelace',
+                    scope=f'patch:{ctx.patch}', output='continuation_decision', isis=frame)
+        reply = self.invoke('lovelace', 'ada.checkpoint', call, 'review')
+        return dict(decision=reply.get('decision'), choice=reply.get('choice') or {})
 
     # -- Ariadne's ruling (W18) --------------------------------------------------------------------
 
