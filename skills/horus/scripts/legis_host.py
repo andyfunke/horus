@@ -18,6 +18,7 @@ SETTINGS = dict(
     code_first=True,
     frame_limit_bytes=120_000,
     attempt_limit=3,            # attempts at one position
+    # A rejected test goes back to its writer; the same attempt limit holds it for the owner.
     repair_limit=3,             # repairs of one feature in a run
     gate_repair_limit=3,        # repair rounds of one failed gate before the feature is set aside
     stall_seconds=30,           # silence during inference; None where tokens cannot be observed
@@ -50,7 +51,8 @@ AFTER_JUDGMENT = ('horus.root_join', 'horus.deliver', 'horus.partial')
 ADVISORY = ('megistus.up', 'megistus.down', 'megistus.trace_wire', 'megistus.root',
             'reaper.inquire')
 # Positions a host does with a script. A frame says so, so no worker is spent on them.
-MECHANICAL = ('chiron.install', 'horus.admit', 'horus.port_contract', 'horus.epochs',
+BORN = 'horus.born'
+MECHANICAL = ('horus.born', 'chiron.install', 'horus.admit', 'horus.port_contract', 'horus.epochs',
               'horus.swarm_dispatch', 'horus.swarm_collect', 'horus.epoch_join',
               'horus.epoch_qualify', 'horus.run_suite', 'horus.settle', 'canary.settle')
 FILES = 'Reply `files`: the absolute path of every file you wrote or changed. They are hashed.'
@@ -206,7 +208,7 @@ class Run(_ISIS['IsisHost']):
 
     def __init__(self, directory, manifest, workspace, act, *, resume=False, reconcile=None,
                  settings=None, binding=None, record=None, tools=None, slices=None, snapshot=None,
-                 auditor=None):
+                 auditor=None, standing_rules=None):
         self.entries = installed(directory)
         self.entries['horus'] = str(ROOT / ('SKILL.md' if (ROOT/'SKILL.md').exists() else 'PROCEDURE.md'))
         root = Path(directory)
@@ -253,6 +255,7 @@ class Run(_ISIS['IsisHost']):
         self.store.mkdir(exist_ok=True)
         self.scripts = root/'legis/scripts'
         self.keys = module(self.scripts/'keys.py')
+        self.standing_rules = self.load_standing_rules(standing_rules)
         # Keyed spec and doctrine pieces. A worker is handed its own pieces and no whole file.
         self.slicer = module(root/'legis/scripts/slices.py')
         self.packets = {}
@@ -381,7 +384,8 @@ class Run(_ISIS['IsisHost']):
             node = dict(op=frame['operator'], step=step, to=frame.get('recipient'),
                         scope=frame.get('scope'), status=status, **{'from': self.parents(
                             frame['run'], steps)})
-            inputs, outputs, paths, tampered = list(slices), [], {}, []
+            inputs = list(slices) + list(frame.get('standing_rules_keys') or ())
+            outputs, paths, tampered = [], {}, []
             if 'value' in result:
                 outputs.append(self.value_key(frame['address'], result['value']))
             if judged:
@@ -887,13 +891,50 @@ class Run(_ISIS['IsisHost']):
                     self.slots.notify_all()
             time.sleep(delay)
 
+    def load_standing_rules(self, given):
+        """The host's rule files: each checked by hash and keyed once."""
+        if not given:
+            return None
+        # Keyed once, here: rewriting a piece while a worker reads it would break its key.
+        store = self.keys['Store'](self.directory/'standing-rules')
+        texts, keys = {}, {}
+        for name, item in given['files'].items():
+            path = Path(item['path'])
+            raw = path.read_bytes() if path.is_file() else None
+            require(raw is not None and hashlib.sha256(raw).hexdigest() == item['sha256'],
+                    'missing or changed standing rules: ' + name)
+            texts[name] = raw.decode('utf-8')
+            keys[name] = store.put('host', 'rule', name, texts[name])
+        default, by_operator = list(given['default']), dict(given['operators'])
+        used = set(default).union(*by_operator.values())
+        require(used == set(texts), 'standing rules and their table differ: '
+                + ', '.join(sorted(used ^ set(texts))))
+        return dict(texts=texts, keys=keys, default=default, by_operator=by_operator)
+
+    def standing_rules_for(self, op):
+        """This operator's rules: a file to read and one Supergit key per rule file.
+
+        Not `doctrine`, which is the operator's own part of its Patron's procedure."""
+        rules = self.standing_rules
+        if not rules:
+            return {}
+        names = rules['by_operator'].get(op, rules['default'])
+        return dict(standing_rules=self.text('\n'.join(rules['texts'][n] for n in names)),
+                    standing_rules_keys=[rules['keys'][n] for n in names],
+                    read_standing_rules='Read the file named in `standing_rules` before anything '
+                                        'else. It binds this step.')
+
     def invoke(self, actor, op, frame, phase):
         procedure, doctrine = self.entries.get(actor, actor), {}
         if actor in self.entries:
             # Only this operator's part of the pinned Patron, by key.
             refs, body = self.slicer['doctrine'](procedure, actor, op, self.directory/'doctrine')
             procedure, doctrine = self.text(body), dict(doctrine=refs)
-        request = dict(frame, phase=phase, procedure=procedure, **doctrine,
+        rules = self.standing_rules_for(op)
+        if phase == 'execute':
+            frame['standing_rules_keys'] = rules.get('standing_rules_keys', [])    # for the node
+        request = dict({k: v for k, v in frame.items() if k != 'standing_rules_keys'},
+                       phase=phase, procedure=procedure, **doctrine, **rules,
                        read_reference=lambda reference: self.read(reference))
         size = len(json.dumps({k: v for k, v in request.items() if not callable(v)},
                               sort_keys=True).encode())
@@ -905,7 +946,8 @@ class Run(_ISIS['IsisHost']):
             # Which keys this call held, so a record can be traced to exact bytes.
             row['keys'] = self.put('keys', dict(
                 script=frame.get('script', {}).get('key'),
-                slice=frame.get('slice', {}).get('keys'), **doctrine))['sha256']
+                slice=frame.get('slice', {}).get('keys'),
+                standing_rules=rules.get('standing_rules_keys'), **doctrine))['sha256']
             self.state['active'][frame['ticket']] = dict(
                 address=frame['address'], run=frame['run'], attempt=frame['attempt'],
                 recipient=actor, operator=op, phase=phase, revision=frame['revision'],
@@ -976,8 +1018,12 @@ class Run(_ISIS['IsisHost']):
         if not enumerating:
             # Some pinned procedures (Reaper step 5, Ada, Janus) still call Hecate themselves.
             frame['no_enumeration'] = NO_ENUMERATION
+        if node['operator'] == BORN:
+            tests, witness = self.born_files(node['scope'])
+            frame['born'] = dict(tests=tests, witness=witness)
         if node['operator'] == 'horus.run_suite':
             tested = self.tested(node['scope'])
+            self.born_gate('ROOT' if tested == 'ROOT' else 'card:' + tested)
             with self.lock:
                 require(tested in self.state['frozen'], 'no frozen tests for ' + tested)
                 tests = self.state['frozen'][tested]
@@ -985,6 +1031,8 @@ class Run(_ISIS['IsisHost']):
                          blank_scope=self.manifest['cards'] if tested == 'ROOT' else [tested])
         if central:
             names = self.manifest['cards'] + ['ROOT']
+            for name in names:
+                self.born_gate('ROOT' if name == 'ROOT' else 'card:' + name)
             with self.lock:
                 missing = [n for n in names if n not in self.state['frozen']]
                 require(not missing, 'no frozen tests for ' + ', '.join(missing))
@@ -1053,13 +1101,20 @@ class Run(_ISIS['IsisHost']):
         frame.update(selection=selection, observation=observed[0])
         require(not self.canary.observer_gaps, 'missing observation')
         frame['result'] = result
+        rejected = self.judge_born(frame, result) if node['operator'] == BORN and self.born_on() \
+            else None
         if central:
             try:
                 self.judge_report(frame, result)  # a red report holds here: no decision to take
             except Hold:
                 self.record_refusal(frame, result)
                 raise
-        if node['operator'] == 'megistus.gate_repair' or (
+        if rejected:
+            # Back to the test writer, with the reasons, until the attempt limit holds it.
+            review = dict(ticket=ticket, decision='repeat', by_rule=True,
+                          counterexample=dict(born_rejected=rejected),
+                          evidence='rule: born rejections')
+        elif node['operator'] == 'megistus.gate_repair' or (
                 node.get('gate') and (result.get('edited') or self.failed(frame, result))):
             # A failed gate has one route and a repair is judged by the next gate: no decision to take.
             review = dict(ticket=ticket, decision='accept', by_rule=True, evidence='rule: gate route')
@@ -1168,6 +1223,79 @@ class Run(_ISIS['IsisHost']):
     def tested(self, scope):
         kind, _, name = scope.partition(':')
         return name if kind in ('card', 'owner') else 'ROOT'
+
+    # Born red, born green. A test is frozen only with a current mark from born.py: it failed with
+    # nothing built (or, for a test that guards what works, passed the code as it stands), passed
+    # a right answer and failed a wrong one. Books without the horus.born position are not checked.
+
+    @staticmethod
+    def writer_before(nodes, node):
+        """The test writer a rejected mark sends the lane back to; None for any other position."""
+        if node['operator'] != BORN:
+            return None
+        before = nodes[:nodes.index(node)]
+        return next((n['address'] for n in reversed(before) if n['operator'] in WRITERS), None)
+
+    def born_on(self):
+        return BORN in self.book['operators']
+
+    def born_files(self, scope):
+        """The test files and the witness the test writer left, from the files Horus hashed."""
+        with self.lock:
+            mine = [p for p, o in self.state['owned'].items()
+                    if o.get('scope') == scope and '/Testgen/' in o.get('step', '')]
+        witness = [p for p in mine if p.endswith('.witness.json')]
+        return sorted(p for p in mine if not p.endswith('.witness.json')), sorted(witness)
+
+    def born_check(self, scope, reply):
+        """-> (invalid, rejected) for a report value. Nothing is run; hashes are compared."""
+        row = self.record(reply) if self.record and isinstance(reply, str) else None
+        require(isinstance(row, dict) and isinstance(row.get('bytes'), bytes)
+                and hashlib.sha256(row['bytes']).hexdigest() == row.get('sha256'),
+                'unresolved born report')
+        reference, path = self.keys['script']('born.py', self.scripts)
+        tests, witness = self.born_files(scope)
+        found = module(path)['check'](tests, witness, json.loads(row['bytes']))
+        return found['invalid'], found['rejected'], reference
+
+    def judge_born(self, frame, result):
+        """Refuse a report that does not fit the files; return the rejections it honestly holds."""
+        scope = frame['scope']
+        invalid, rejected, script = self.born_check(scope, result.get('value'))
+        require(not invalid, 'born marks refused: ' + '; '.join(invalid[:6]))
+        row = json.loads(self.record(result['value'])['bytes'])
+        base, attempt = f"{frame['run']}/{frame['address']}", frame.get('attempt', 0)
+        with self.lock:
+            # One node per test: the test's hash, the base, the right answer and each wrong answer
+            # in; the mark out. A changed hash anywhere is a new key, so an old mark cannot be reused.
+            for m in row['marks']:
+                name = f"{base}/{m['test']}#{attempt}"
+                keep = lambda kind, sha: self.mint(kind, f"{scope}/{m['test']}") + '@' + (sha or '0' * 64)
+                self.state['ast'][name] = self.node_put(dict(
+                    op=BORN, step=name, to=frame.get('recipient'), scope=scope,
+                    status='settled' if m['verdict'] in ('BORN_RED', 'BORN_GREEN') else 'rejected',
+                    **{'from': self.parents(frame['run'], frame.get('requires') or ())},
+                    **{'in': [keep('test', m.get('test_sha')), keep('base', m.get('base_sha')),
+                              keep('right', m.get('right_sha'))]
+                       + [keep('wrong', w) for w in m.get('wrong_shas') or []]},
+                    out=[keep('mark', hashlib.sha256(json.dumps(m, sort_keys=True).encode()).hexdigest())],
+                    paths={}))
+            self.state.setdefault('born', {})[scope] = dict(
+                value=result['value'], script=script, rejected=len(rejected))
+            self.save()
+        return rejected
+
+    def born_gate(self, scope):
+        """A freeze needs an accepted, current mark for every test now on disk."""
+        if not self.born_on():
+            return
+        with self.lock:
+            held = self.state.get('born', {}).get(scope)
+        require(held, 'no born marks for ' + scope + ': its tests cannot be frozen')
+        invalid, rejected, _ = self.born_check(scope, held['value'])
+        require(not invalid, 'born marks no longer fit ' + scope + ': ' + '; '.join(invalid[:6]))
+        require(not rejected, 'rejected tests in ' + scope + ': '
+                + ', '.join(r['test'] for r in rejected[:6]))
 
     def judge_suite(self, frame, result):
         """At least one case passed, none failed, and the blanked module made it fail."""
@@ -1730,6 +1858,7 @@ class Run(_ISIS['IsisHost']):
         self.retire(frame, result, 'gate failed')
 
     def freeze(self, card, tests):
+        self.born_gate('card:' + card if card != 'ROOT' else 'ROOT')
         with self.lock:
             before = self.state['frozen'].get(card)
             self.state['frozen'][card] = tests
@@ -1860,7 +1989,7 @@ class Run(_ISIS['IsisHost']):
                     context['fault'] = result
                 else:
                     # A position outside any loop repeats itself.
-                    pos = indexes.get(n.get('restart'), pos)
+                    pos = indexes.get(n.get('restart') or self.writer_before(nodes, n), pos)
                 context['counterexample'] = review
                 for old in nodes[pos:]:
                     outputs.pop(old['address'],None)

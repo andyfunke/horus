@@ -29,6 +29,71 @@ def manifest(cards=('a', 'b', 'c'), edges=(('a', 'b'),), **extra):
                 crossings=[{'id': f'{x}-{y}', 'from': x, 'to': y} for x, y in edges], **extra)
 
 
+GOOD = (
+    "import unittest\nfrom pkg.calc import add\n\n\nclass T(unittest.TestCase):\n"
+    "    def test_add(self):\n        self.assertEqual(add(2, 3), 5)\n")
+EMPTY = GOOD.replace("self.assertEqual(add(2, 3), 5)", "self.assertTrue(True)")
+RIGHT = {'pkg/calc.py': 'def add(a, b):\n    return a + b\n'}
+WRONG = [{'why': 'subtracts', 'files': {'pkg/calc.py': 'def add(a, b):\n    return a - b\n'}}]
+WITNESS = {'tests': {'test_x.T.test_add': {'kind': 'new', 'right': RIGHT, 'wrong': WRONG}}}
+INTEGRATION = GOOD.replace('class T', 'class I')
+WITNESS_I = {'tests': {'test_int.I.test_add': {'kind': 'new', 'right': RIGHT, 'wrong': WRONG}}}
+
+
+def born_dir(workspace, f):
+    return Path(workspace)/'born'/f['scope'].replace(':', '-')
+
+
+def write_tests(workspace, f, text=None):
+    """A real test and its witness, so that horus.born has something to run."""
+    folder = born_dir(workspace, f)
+    (folder/'tests').mkdir(parents=True, exist_ok=True)
+    (folder/'src').mkdir(exist_ok=True)
+    name, default, witness = ('test_int', INTEGRATION, WITNESS_I) \
+        if f['operator'] == 'megistus.root_integration_testgen' else ('test_x', GOOD, WITNESS)
+    (folder/'tests'/(name + '.py')).write_text(default if text is None else
+                                                text.replace('class T', 'class I') if name == 'test_int' else text)
+    (folder/'tests'/(name + '.witness.json')).write_text(json.dumps(witness))
+    return [str(folder/'tests'/(name + '.py')), str(folder/'tests'/(name + '.witness.json'))]
+
+
+BORN_CACHE = {}
+
+
+def make_report(workspace, records, f):
+    """Run born.py as the host would, and keep its report as a record. A folder whose files are
+    byte for byte one already run gets the same report, so timing tests stay fast."""
+    import subprocess
+    folder = born_dir(workspace, f)
+    key = tuple(sorted((str(p.relative_to(folder)), hashlib.sha256(p.read_bytes()).hexdigest())
+                       for p in folder.rglob('*') if p.is_file() and 'out' not in p.relative_to(folder).parts
+                       and p.name != 'feature.json'))
+    ref = f'born-{len(records)}'
+    if key in BORN_CACHE:
+        records[ref] = BORN_CACHE[key]
+        return ref
+    feature = dict(name='stub', mode='new', tests=str(folder/'tests'), source=[str(folder/'src')],
+                   modules=['pkg/calc.py'])
+    (folder/'feature.json').write_text(json.dumps(feature))
+    subprocess.run([sys.executable, '-B', str(Path(os.environ['PATRONS'])/'legis/scripts/born.py'),
+                    str(folder/'feature.json'), '--out', str(folder/'out')],
+                   capture_output=True, check=False)
+    raw = (folder/'out'/'born-stub.json').read_bytes()
+    records[ref] = BORN_CACHE[key] = dict(sha256=hashlib.sha256(raw).hexdigest(), bytes=raw)
+    return ref
+
+
+def born_reply(workspace, records, book, op, f, r, text=None, report=None):
+    """What a host answers at the two positions a born book adds: real tests and a real report."""
+    if 'horus.born' not in book['operators'] or f['phase'] != 'execute':
+        return
+    if op in ('megistus.testgen', 'megistus.root_integration_testgen') and 'report_files' in f:
+        r['files'] = write_tests(workspace, f, text)
+    if op == 'horus.born':
+        r['value'] = (report or make_report)(workspace, records, f) if report is None \
+            else report(f)
+
+
 class Stub(unittest.TestCase):
     """One fresh session per test. Set self.fault(op, frame, reply) to inject a behaviour."""
 
@@ -78,6 +143,15 @@ class Stub(unittest.TestCase):
         self.records[ref] = dict(sha256=hashlib.sha256(raw).hexdigest(), bytes=raw)
         return ref
 
+    def born_dir(self, f):
+        return born_dir(self.workspace, f)
+
+    def write_tests(self, f, text=None):
+        return write_tests(self.workspace, f, text)
+
+    def make_report(self, f):
+        return make_report(self.workspace, self.records, f)
+
     def act(self, actor, op, f):
         phase = f['phase']
         if phase == 'execute' and 'read_instruction' in f:
@@ -93,6 +167,10 @@ class Stub(unittest.TestCase):
         if 'report_files' in f:
             r['files'] = [] if op in ('horus.wire', 'megistus.gate_repair', 'horus.flash') \
                 else [self.wrote(f)]
+        born_reply(self.workspace, self.records, self.host.book, op, f, r,
+                   text=getattr(self, 'testtext', lambda f: None)(f)
+                   if op in ('megistus.testgen', 'megistus.root_integration_testgen') else None,
+                   report=getattr(self, 'bornreport', None) and (lambda f: self.bornreport(f)))
         if op == 'megistus.gate_repair':
             r.update(actor='worker:repairer', value='repair ' + f['ticket'], changed=['one file'])
         if phase == 'select':
@@ -130,6 +208,9 @@ class Stub(unittest.TestCase):
         if self.fault:
             self.fault(op, f, r)
         return r
+
+    def born_in_book(self):
+        return 'horus.born' in self.host.book['operators']
 
     # Reading the session.
     def accepted(self, scope):
