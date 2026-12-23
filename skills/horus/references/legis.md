@@ -76,3 +76,5 @@ Run(patrons_dir, manifest, session_dir, act, record=..., tools=..., binding=...,
 **Enumeration.** hecate.enumerate gets one entry and nothing else: frame['entry'], case_limit and case_bytes. Give that worker only that feature's specification slice. Its value is the name of a record holding a tree: {title, children: [...]} down to leaves {title, spec}, where spec names the specification line; {title, cut: true} marks a branch the worker did not finish. Horus keeps at most case_limit (40) leaves and case_bytes (8,000) bytes, marks what it drops as cut, and does not ask again. A leaf without a spec line holds the feature. Testgen receives a reference to the kept tree.
 
 **Reaper.** Outside a repair, reaper.inquire replies findings [{id, owner}], or an empty list with no_material_defect true.
+
+**Standing rules.** A host may give `Run` rule files as `standing_rules` (files with path and sha256, default, operators). Each step's frame then names a file in `standing_rules` holding that operator's rules, and `standing_rules_keys`; the keys are inputs of the step's node. This is separate from `doctrine`, the Patron's own procedure slices.
