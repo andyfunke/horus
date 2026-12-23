@@ -10,6 +10,14 @@ from uuid import uuid4
 
 ROOT = Path(__file__).resolve().parents[1]
 
+# Limits proposed by the patch plan. Run(settings={...}) overrides any of them.
+SETTINGS = dict(
+    frame_limit_bytes=120_000,
+)
+# Context that carries worker results travels by reference.
+BY_REFERENCE = ('fault', 'operand', 'finding', 'repair', 'counterexample', 'branch',
+                'branch_result', 'residuals')
+
 
 class Hold(RuntimeError):
     """Keep this occurrence open for evidence or reconciliation."""
@@ -47,7 +55,8 @@ def module(path):
 
 
 class Run:
-    def __init__(self, directory, manifest, workspace, act, *, resume=False, reconcile=None):
+    def __init__(self, directory, manifest, workspace, act, *, resume=False, reconcile=None,
+                 settings=None):
         self.entries = installed(directory)
         self.entries['horus'] = str(ROOT / ('SKILL.md' if (ROOT/'SKILL.md').exists() else 'PROCEDURE.md'))
         root = Path(directory)
@@ -59,11 +68,14 @@ class Run:
         self.execution = self.compile(self.manifest)
         self.act = act
         self.reconcile = reconcile
+        self.settings = dict(SETTINGS, **(settings or {}))
         self.local = threading.local()
         self.lock = threading.RLock()
         self.directory = Path(workspace)
         self.directory.mkdir(parents=True, exist_ok=True)
         self.path = self.directory/'CanaryBox.json'
+        self.store = self.directory/'refs'
+        self.store.mkdir(exist_ok=True)
         if resume:
             require(self.path.exists() and self.path.stat().st_size, 'no session to resume')
             self.state = load(self.path)
@@ -87,19 +99,59 @@ class Run:
         tmp.write_text(json.dumps(self.state, sort_keys=True))
         os.replace(tmp, self.path)
 
+    def put(self, address, value):
+        """Keep a value in the session and return the reference that stands for it."""
+        raw = json.dumps(value, sort_keys=True).encode()
+        digest = hashlib.sha256(raw).hexdigest()
+        path = self.store/digest
+        with self.lock:
+            if not path.exists():
+                path.with_suffix('.tmp').write_bytes(raw)
+                os.replace(path.with_suffix('.tmp'), path)
+        return dict(address=address, sha256=digest)
+
+    def read(self, reference):
+        """Host callable: resolve one reference, verifying its bytes."""
+        raw = (self.store/reference['sha256']).read_bytes()
+        require(hashlib.sha256(raw).hexdigest() == reference['sha256'], 'changed reference')
+        return json.loads(raw)
+
+    def entry(self, scope):
+        """This lane's own entry; only whole-population positions get the manifest."""
+        kind, _, name = scope.partition(':')
+        crossings = self.manifest['crossings']
+        if kind in ('card', 'owner', 'reader'):
+            return dict(card=name, crossings=[e for e in crossings if name in (e['from'], e['to'])])
+        if kind == 'edge':
+            return dict(crossing=next(e for e in crossings if e['id'] == name))
+        return dict(population=self.put('manifest', self.manifest))
+
+    def bundle(self, addresses):
+        """One reference per lane, each listing that lane's result references."""
+        grouped = {}
+        for a in addresses:
+            grouped.setdefault(a.rsplit('/', 1)[0], {})[a] = self.put(a, self.state['accepted'][a])
+        return {lane: self.put(lane, refs) for lane, refs in grouped.items()}
+
     @property
     def complete(self):
         return self.state['complete']
 
     def invoke(self, actor, op, frame, phase):
-        request = dict(frame, phase=phase, procedure=self.entries.get(actor, actor))
+        request = dict(frame, phase=phase, procedure=self.entries.get(actor, actor),
+                       read_reference=lambda reference: self.read(reference))
+        size = len(json.dumps({k: v for k, v in request.items() if not callable(v)},
+                              sort_keys=True).encode())
+        require(size <= self.settings['frame_limit_bytes'],
+                f'oversize handoff: {op} {phase} frame is {size} bytes')
         with self.lock:
             self.state['active'][frame['ticket']] = dict(
                 address=frame['address'], run=frame['run'], attempt=frame['attempt'],
                 recipient=actor, operator=op, phase=phase, revision=frame['revision'],
                 lane=getattr(self.local, 'lane', None))
             self.save()
-        reply = self.act(actor, op, copy.deepcopy(request))
+        reply = self.act(actor, op, {k: v if callable(v) else copy.deepcopy(v)
+                                     for k, v in request.items()})
         require(isinstance(reply, dict) and reply.get('ticket') == frame['ticket']
                 and reply.get('evidence') and reply.get('consumed') is True,
                 f'{op}: missing evidence, unconsumed or wrong ticket')
@@ -111,8 +163,10 @@ class Run:
             attempt = self.state['attempts'].get(key, 0) + 1
             self.state['attempts'][key] = attempt
         frame = dict(node, ticket=uuid4().hex, run=run, attempt=attempt, revision=revision,
-                     identity=self.execution['identity'], manifest=self.manifest,
-                     inputs=inputs, **context)
+                     identity=self.execution['identity'], entry=self.entry(node['scope']),
+                     inputs={p: self.put(p, v) for p, v in inputs.items()},
+                     **{k: self.put(node['address'] + '/' + k, v) if k in BY_REFERENCE else v
+                        for k, v in context.items()})
         self.local.address = node['address']
         selection = self.invoke('lovelace','ada.checkpoint',frame,'select')
         require(selection.get('decision') == 'dispatch' and selection.get('imminent')
@@ -363,12 +417,29 @@ class Run:
 
     def context(self, lanes, job, scope):
         prior = self.execution['after'][job]
-        return dict(predecessors=dict(self.state['jobs']),
-                    admitted_inputs={p:v for p,v in self.state['accepted'].items()
-                                     if p.split('/')[0] in prior})
+        admitted = [p for p in self.state['accepted'] if p.split('/')[0] in prior]
+        kind, _, name = scope.partition(':')
+        if kind in ('card', 'edge'):
+            # Its own lane in full, and the final result of each declared crossing neighbour.
+            own = [p for p in admitted if p.split('/')[1] == scope]
+            neighbours = [e['from'] for e in self.manifest['crossings'] if e['to'] == name]
+            if kind == 'edge':
+                neighbours = [e[end] for e in self.manifest['crossings'] if e['id'] == name
+                              for end in ('from', 'to')]
+            last = {}
+            for p in admitted:
+                if p.split('/')[1] in ['card:' + c for c in neighbours]:
+                    last[p.rsplit('/', 1)[0]] = max(p, last.get(p.rsplit('/', 1)[0], p))
+            inputs = {p: self.put(p, self.state['accepted'][p])
+                      for p in own + sorted(last.values())}
+        else:
+            inputs = self.bundle(admitted)
+        return dict(predecessors={j: self.put(j + '/admission', a)
+                                  for j, a in self.state['jobs'].items()},
+                    admitted_inputs=inputs)
 
     def admit(self, lanes, job, run, revision, waiting):
-        results = {k:v for k,v in self.state['accepted'].items() if k.startswith(job+'/')}
+        results = self.bundle(k for k in self.state['accepted'] if k.startswith(job+'/'))
         residuals = sorted(k for k in set(self.state['deferred']) | waiting
                            if k.startswith(job+'/'))
         frame = dict(ticket=uuid4().hex, address=job, run=run, revision=revision,
@@ -448,9 +519,9 @@ class Run:
         residuals = [dict(lane=k, state='deferred', address=v['address'], reason=v['reason'])
                      for k, v in sorted(self.state['deferred'].items())]
         residuals += [dict(lane=k, state='waiting') for k in sorted(waiting)]
-        package = dict(accepted=dict(self.state['accepted']), residuals=residuals)
-        self.state['partial'] = dict(residuals=residuals, accepted=sorted(package['accepted']),
-                                     shipped=None)
+        package = dict(accepted=self.bundle(self.state['accepted']), residuals=residuals)
+        self.state['partial'] = dict(residuals=residuals,
+                                     accepted=sorted(self.state['accepted']), shipped=None)
         self.save()
         if package['accepted']:
             node = dict(address='Delivery/ROOT/partial', operator='horus.partial', job='Delivery',
