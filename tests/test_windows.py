@@ -55,7 +55,7 @@ class Timeouts(unittest.TestCase):
 
     def queued(self, now, head, call, released=None):
         """(host holds the queued call or times it, auditor's answer). head: the call ahead."""
-        held = Run.waiting([call], now, 30, DEFAULT)
+        held = Run.queued_behind([call], now, 30, DEFAULT)
         since = now if held else (released or 0)
         mine = 'live' if now - since <= 30 else 'silent'
         other = dict(sent=0, heard=head['heard'], limit=head['limit'])

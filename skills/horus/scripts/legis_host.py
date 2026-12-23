@@ -660,7 +660,7 @@ class Run:
         return (deadline or default) if tool else (stall or deadline or default)
 
     @classmethod
-    def waiting(cls, ahead, now, stall, default):
+    def queued_behind(cls, ahead, now, stall, default):
         """Whether a call that has said nothing may still be queued: something ahead of it
         has not returned and is not silent. Where tokens cannot be observed, none is."""
         return stall is not None and any(
@@ -728,7 +728,7 @@ class Run:
             step = min(v for v in (limit, deadline, default, 1) if v is not None) / 10
             while not done.wait(step):
                 now = time.monotonic()
-                if state['first'] is None and self.waiting(state['ahead'], now, limit, default):
+                if state['first'] is None and self.queued_behind(state['ahead'], now, limit, default):
                     # Nothing from this call yet while an earlier one is at work: it may be queued.
                     state['last'], state['held'] = now, True
                     if state['tool'] is not None and not self.parallel:
