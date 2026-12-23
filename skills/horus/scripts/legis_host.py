@@ -17,6 +17,7 @@ SETTINGS = dict(
     attempt_limit=3,            # attempts at one position
     repair_limit=3,             # repairs of one feature in a run
     stall_seconds=30,           # silence during inference; None where tokens cannot be observed
+    provider_retry_limit=5,     # provider-limit retries of one send
 )
 # Calls held back from a spent allowance so the partial package can still ship.
 CLOSING = ('ada.checkpoint', 'horus.partial', 'ada.checkpoint')
@@ -33,6 +34,14 @@ class Hold(RuntimeError):
 
 class Uncertain(Hold):
     """The effect of a send is unknown: reconcile its ticket before any resend."""
+
+
+class RateLimit(Exception):
+    """Raised by the host on a provider limit. sent=False states that nothing was sent."""
+
+    def __init__(self, retry_after=0, sent=True):
+        super().__init__('provider limit')
+        self.retry_after, self.sent = retry_after, sent
 
 
 class Stale(Hold):
@@ -81,6 +90,8 @@ def module(path):
 
 
 class Run:
+    RateLimit = RateLimit
+
     def __init__(self, directory, manifest, workspace, act, *, resume=False, reconcile=None,
                  settings=None, binding=None, record=None, tools=None):
         self.entries = installed(directory)
@@ -99,6 +110,10 @@ class Run:
         self.tools = tools
         self.settings = dict(SETTINGS, **(settings or {}))
         self.local = threading.local()
+        # Concurrency halves on a provider limit and recovers one slot per clean window.
+        self.capacity = self.limit = 1
+        self.busy = self.clean = 0
+        self.slots = threading.Condition()
         self.lock = threading.RLock()
         self.directory = Path(workspace)
         self.directory.mkdir(parents=True, exist_ok=True)
@@ -253,6 +268,36 @@ class Run:
             raise outcome['error']
         return outcome['reply']
 
+    def send(self, actor, op, request):
+        """Queue for a slot; retry the same ticket only when nothing was sent."""
+        retries = 0
+        while True:
+            with self.slots:
+                self.slots.wait_for(lambda: self.busy < self.limit)
+                self.busy += 1
+            try:
+                reply = self.dispatch(actor, op, {k: v if callable(v) else copy.deepcopy(v)
+                                                  for k, v in request.items()})
+            except RateLimit as error:
+                with self.slots:
+                    self.limit, self.clean = max(1, self.limit // 2), 0
+                if error.sent:
+                    raise Uncertain('provider limit after send: ' + op) from None
+                require(retries < self.settings['provider_retry_limit'],
+                        'provider limit: retries spent on ' + op)
+                retries, delay = retries + 1, error.retry_after
+            else:
+                with self.slots:
+                    self.clean += 1
+                    if self.clean >= self.limit and self.limit < self.capacity:
+                        self.limit, self.clean = self.limit + 1, 0
+                return reply
+            finally:
+                with self.slots:
+                    self.busy -= 1
+                    self.slots.notify_all()
+            time.sleep(delay)
+
     def invoke(self, actor, op, frame, phase):
         request = dict(frame, phase=phase, procedure=self.entries.get(actor, actor),
                        read_reference=lambda reference: self.read(reference))
@@ -268,8 +313,7 @@ class Run:
                 recipient=actor, operator=op, phase=phase, revision=frame['revision'],
                 lane=getattr(self.local, 'lane', None))
             self.save()
-        reply = self.dispatch(actor, op, {k: v if callable(v) else copy.deepcopy(v)
-                                          for k, v in request.items()})
+        reply = self.send(actor, op, request)
         self.settle_usage(row, reply)
         require(isinstance(reply, dict) and reply.get('ticket') == frame['ticket']
                 and reply.get('evidence') and reply.get('consumed') is True,
@@ -720,6 +764,7 @@ class Run:
         run = self.manifest['execution']
         rev = self.manifest['authority']
         lanes = self.lanes()
+        self.capacity = self.limit = capacity
         with ThreadPoolExecutor(max_workers=capacity) as pool:
             while True:
                 waiting, progressed = set(), False

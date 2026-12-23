@@ -304,5 +304,51 @@ class WorkerBinding(Stub):
         self.assertEqual(self.attempt(), '')
 
 
+class ProviderConnection(Stub):
+    Limit = getattr(legis_host, 'RateLimit', type('RateLimit', (Exception,), {
+        '__init__': lambda self, retry_after=0, sent=True: None}))
+
+    def limited(self, times, sent=False):
+        hits, seen = [], []
+
+        def limit(op, f, r):
+            seen.append(getattr(self.host, 'limit', None))
+            if op == 'megistus.code' and f['phase'] == 'execute' and f['scope'] == 'card:a' \
+                    and len(hits) < times:
+                hits.append(f['ticket'])
+                # The stub read the instruction already; a real host refuses before reading.
+                raise self.Limit(0.01, sent)
+        self.fault = limit
+        self.start()
+        return hits, seen
+
+    def act(self, actor, op, f):
+        if (op == 'megistus.code' and f['phase'] == 'execute' and self.fault
+                and f.get('scope') == 'card:a'):
+            probe = dict(f)
+            probe.pop('read_instruction')
+            self.fault(op, probe, {})
+        return super().act(actor, op, f)
+
+    def test_concurrency_drops_and_no_card_is_lost(self):
+        hits, seen = self.limited(2)
+        self.assertEqual(self.attempt(capacity=4), '')
+        self.assertEqual(len(hits), 2)
+        self.assertEqual(len(set(hits)), 1, 'retry took a new ticket')
+        self.assertEqual(min(v for v in seen if v), 1)
+        self.assertEqual(self.host.limit, 4, 'concurrency did not recover')
+
+    def test_sent_request_is_not_resent(self):
+        hits, _ = self.limited(1, sent=True)
+        self.assertIn('provider limit after send', self.attempt())
+        self.assertFalse(self.executed('card:a', 'megistus.code'))
+
+    def test_sixth_limit_sets_the_card_aside(self):
+        hits, _ = self.limited(99)
+        self.assertIn('retries spent', self.attempt())
+        self.assertEqual(len(hits), 6)
+        self.assertTrue(self.complete_lane('card:c'))
+
+
 if __name__ == '__main__':
     unittest.main()
