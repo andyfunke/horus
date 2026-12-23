@@ -605,14 +605,20 @@ class Width(Stub):
         self.fault = first
         self.start(manifest(cards, []), workspace=workspace)
         self.assertIn('partial', self.attempt(capacity=4))
-        together = threading.Barrier(4, timeout=10)
+        built, together_while_testing = threading.Event(), []
+        together = threading.Barrier(3, action=built.set, timeout=10)
 
         def meet(op, f, r):
-            if op == 'megistus.code' and f['scope'] in ('card:c4', 'card:c5', 'card:c6', 'card:c7'):
+            if (op == 'megistus.code' and not built.is_set()
+                    and f['scope'] in ('card:c4', 'card:c5', 'card:c6', 'card:c7')):
                 together.wait()
+            if op == 'megistus.test_gate' and f['scope'] == 'card:c0':
+                # Four slots: c0's unfinished tests hold one, three frozen features build beside it.
+                together_while_testing.append(built.wait(5))
         self.fault = meet
         self.start(manifest(cards, []), workspace=workspace, resume=True)
-        self.host.resume(4)
+        self.host.resume(None)
+        self.assertEqual(together_while_testing[:1], [True])
         self.assertTrue(self.host.complete)
 
     def test_three_ready_steps_all_run(self):
