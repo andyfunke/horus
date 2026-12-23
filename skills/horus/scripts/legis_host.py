@@ -203,7 +203,7 @@ class Run:
 
     def __init__(self, directory, manifest, workspace, act, *, resume=False, reconcile=None,
                  settings=None, binding=None, record=None, tools=None, slices=None, snapshot=None,
-                 auditor=None):
+                 auditor=None, standing_rules=None):
         self.entries = installed(directory)
         self.entries['horus'] = str(ROOT / ('SKILL.md' if (ROOT/'SKILL.md').exists() else 'PROCEDURE.md'))
         root = Path(directory)
@@ -250,6 +250,7 @@ class Run:
         self.store.mkdir(exist_ok=True)
         self.scripts = root/'legis/scripts'
         self.keys = module(self.scripts/'keys.py')
+        self.standing_rules = self.load_standing_rules(standing_rules)
         # Keyed spec and doctrine pieces. A worker is handed its own pieces and no whole file.
         self.slicer = module(root/'legis/scripts/slices.py')
         self.packets = {}
@@ -378,7 +379,8 @@ class Run:
             node = dict(op=frame['operator'], step=step, to=frame.get('recipient'),
                         scope=frame.get('scope'), status=status, **{'from': self.parents(
                             frame['run'], steps)})
-            inputs, outputs, paths, tampered = list(slices), [], {}, []
+            inputs = list(slices) + list(frame.get('standing_rules_keys') or ())
+            outputs, paths, tampered = [], {}, []
             if 'value' in result:
                 outputs.append(self.value_key(frame['address'], result['value']))
             if judged:
@@ -884,13 +886,50 @@ class Run:
                     self.slots.notify_all()
             time.sleep(delay)
 
+    def load_standing_rules(self, given):
+        """The host's rule files: each checked by hash and keyed once."""
+        if not given:
+            return None
+        # Keyed once, here: rewriting a piece while a worker reads it would break its key.
+        store = self.keys['Store'](self.directory/'standing-rules')
+        texts, keys = {}, {}
+        for name, item in given['files'].items():
+            path = Path(item['path'])
+            raw = path.read_bytes() if path.is_file() else None
+            require(raw is not None and hashlib.sha256(raw).hexdigest() == item['sha256'],
+                    'missing or changed standing rules: ' + name)
+            texts[name] = raw.decode('utf-8')
+            keys[name] = store.put('host', 'rule', name, texts[name])
+        default, by_operator = list(given['default']), dict(given['operators'])
+        used = set(default).union(*by_operator.values())
+        require(used == set(texts), 'standing rules and their table differ: '
+                + ', '.join(sorted(used ^ set(texts))))
+        return dict(texts=texts, keys=keys, default=default, by_operator=by_operator)
+
+    def standing_rules_for(self, op):
+        """This operator's rules: a file to read and one Supergit key per rule file.
+
+        Not `doctrine`, which is the operator's own part of its Patron's procedure."""
+        rules = self.standing_rules
+        if not rules:
+            return {}
+        names = rules['by_operator'].get(op, rules['default'])
+        return dict(standing_rules=self.text('\n'.join(rules['texts'][n] for n in names)),
+                    standing_rules_keys=[rules['keys'][n] for n in names],
+                    read_standing_rules='Read the file named in `standing_rules` before anything '
+                                        'else. It binds this step.')
+
     def invoke(self, actor, op, frame, phase):
         procedure, doctrine = self.entries.get(actor, actor), {}
         if actor in self.entries:
             # Only this operator's part of the pinned Patron, by key.
             refs, body = self.slicer['doctrine'](procedure, actor, op, self.directory/'doctrine')
             procedure, doctrine = self.text(body), dict(doctrine=refs)
-        request = dict(frame, phase=phase, procedure=procedure, **doctrine,
+        rules = self.standing_rules_for(op)
+        if phase == 'execute':
+            frame['standing_rules_keys'] = rules.get('standing_rules_keys', [])    # for the node
+        request = dict({k: v for k, v in frame.items() if k != 'standing_rules_keys'},
+                       phase=phase, procedure=procedure, **doctrine, **rules,
                        read_reference=lambda reference: self.read(reference))
         size = len(json.dumps({k: v for k, v in request.items() if not callable(v)},
                               sort_keys=True).encode())
@@ -902,7 +941,8 @@ class Run:
             # Which keys this call held, so a record can be traced to exact bytes.
             row['keys'] = self.put('keys', dict(
                 script=frame.get('script', {}).get('key'),
-                slice=frame.get('slice', {}).get('keys'), **doctrine))['sha256']
+                slice=frame.get('slice', {}).get('keys'),
+                standing_rules=rules.get('standing_rules_keys'), **doctrine))['sha256']
             self.state['active'][frame['ticket']] = dict(
                 address=frame['address'], run=frame['run'], attempt=frame['attempt'],
                 recipient=actor, operator=op, phase=phase, revision=frame['revision'],
