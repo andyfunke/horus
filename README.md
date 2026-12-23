@@ -1,5 +1,7 @@
 # Horus · Chiron Constellation
 
+Use [Legis dispatch](skills/horus/references/legis.md) for every construction and Healing occurrence. Legis determines instruction order, Ada selects and consumes continuations, and Horus owns dispatch. The procedures below define the work at those positions. Preserve the compiled job barriers.
+
 Horus is the host-independent agent who executes the Genesis control plane and superrunner logic. The primary skill is an agent-operated procedure.
 
 - [Horus agent skill](skills/horus/SKILL.md)

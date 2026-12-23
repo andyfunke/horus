@@ -1,6 +1,6 @@
 # Epochal swarm delivery and final wire-together epoch
 
-Horus owns the swarm roster, actual capacity, leases and acceptance. Use the host's available parallel-agent and worker facilities. Fill all independently eligible authorized slots within the shared allowance, actual context capacity and exclusive writable scopes. A worker starts Featuregen once its own tests qualify while another epoch remains in Testgen. Allocate newly eligible work whenever a slot settles. Record actual workers, dispatch, acknowledgment, returns, elapsed time, costs, missing and held slots. Only observed concurrent execution earns concurrency credit.
+Horus owns the swarm roster, actual capacity, leases and acceptance. Use the host's available parallel-agent and worker facilities. Fill all independently eligible authorized slots within the shared allowance, actual context capacity and exclusive writable scopes. Start Featuregen only after Ada admits the compiled Testgen job. Allocate newly eligible work whenever a slot settles. Record actual workers, dispatch, acknowledgment, returns, elapsed time, costs, missing and held slots. Only observed concurrent execution earns concurrency credit.
 
 ## Before dispatch: freeze common interfaces and root integration tests
 
