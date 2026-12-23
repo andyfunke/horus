@@ -213,6 +213,30 @@
           "sha256": "735cc0a478a5e21958704c584b9b9561c36905852599b7a99adc944387ef9082",
           "source_path": "skills/legis/scripts/backup.py"
         },
+        "scripts/book.py": {
+          "repo": "Legis",
+          "source_path": "skills/legis/scripts/book.py",
+          "sha256": "6560b6258000226fd5d28daf99739785d425c94c821db39853137c66ff0da2b2",
+          "bytes": 16528,
+          "git_blob": "d2ee9323a77b5c7cb96c76865dab27045d006486",
+          "git_commit": "9ff257b5fd2841d00d91261ef03cb39aec6b6a35"
+        },
+        "scripts/relock.py": {
+          "repo": "Legis",
+          "source_path": "skills/legis/scripts/relock.py",
+          "sha256": "36137a5c3ff59dd242206e8efbb08872878101707ee562354d8146613eb0f0f2",
+          "bytes": 6944,
+          "git_blob": "7aac66f46526cef5be1432fc1cef6f9f74552f52",
+          "git_commit": "9ff257b5fd2841d00d91261ef03cb39aec6b6a35"
+        },
+        "scripts/tombstone.py": {
+          "repo": "Legis",
+          "source_path": "skills/legis/scripts/tombstone.py",
+          "sha256": "c93de8f6b017776079ed73ba95bab044027616c468a18989cba65fd3d44e634b",
+          "bytes": 30358,
+          "git_blob": "51dfabb63ffa84b5d15a010626362e9e3724609c",
+          "git_commit": "9ff257b5fd2841d00d91261ef03cb39aec6b6a35"
+        },
         "scripts/born.py": {
           "bytes": 36684,
           "git_blob": "03c96aaef40eb0161e0c8626e841bd3ed36b9e38",
