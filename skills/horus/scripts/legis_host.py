@@ -194,7 +194,8 @@ class Run:
     Busy = Busy
 
     def __init__(self, directory, manifest, workspace, act, *, resume=False, reconcile=None,
-                 settings=None, binding=None, record=None, tools=None, slices=None, snapshot=None):
+                 settings=None, binding=None, record=None, tools=None, slices=None, snapshot=None,
+                 auditor=None):
         self.entries = installed(directory)
         self.entries['horus'] = str(ROOT / ('SKILL.md' if (ROOT/'SKILL.md').exists() else 'PROCEDURE.md'))
         root = Path(directory)
@@ -205,6 +206,10 @@ class Run:
         require('healing' not in manifest, 'Healing needs a suspended parent')
         self.execution = self.compile(self.manifest)
         self.act = act
+        # One read-only worker for Ariadne: auditor(packet) -> reply. Without it she rules on
+        # what code settles and says which answer is missing.
+        self.auditor = auditor
+        self.auditing = root/'ariadne/PROCEDURE.md'
         self.reconcile = reconcile
         self.binding = binding or {}
         self.record = record
@@ -270,6 +275,8 @@ class Run:
         if resume:
             self.reopen_changed()
         self.state['slices'] = {name: refs for name, (refs, _) in self.packets.items()}
+        if slices:
+            self.state['slice_store'] = str(Path(slices).resolve())
         self.save()
         observer = module(root/'canary/scripts/canary.py')
         self.canonical = observer['canonical']
@@ -327,6 +334,8 @@ class Run:
         body = json.loads(row['bytes'])
         rows = body.get('rows')
         require(isinstance(rows, list) and rows, 'the report lists no test')
+        with self.lock:
+            self.state['audit_report'] = body          # a red one too: Ariadne reads it
         with self.lock:
             # Raised whether or not the report is green; the session keeps them for the owner.
             self.state['canaries'] = body.get('canaries') or []
@@ -779,8 +788,11 @@ class Run:
         judged = self.judged(frame) if node.get('gate') else None
         result = self.invoke(node['recipient'], node['operator'], frame, 'execute')
         if node.get('gate'):
+            after = self.judged(frame)
+            if judged is not None:
+                self.judged_bytes(node['address'], judged, after)
             result = dict(result, edited=bool(result.get('edited') or result.get('changed'))
-                          or self.judged(frame) != judged)
+                          or after != judged)
         require(result.get('output') == node['output'] and 'value' in result, 'wrong output')
         del frame['read_instruction']
         require(len(observed)==1, 'recipient skipped instruction')
@@ -814,6 +826,14 @@ class Run:
             self.state['gate_edit_check'] = 'off: the host gave no snapshot'
             return None
         return self.snapshot({k: v for k, v in frame.items() if not callable(v)})
+
+    def judged_bytes(self, address, before, after):
+        """Keep both digests around every gate, so an edit is a fact and not an account."""
+        def mark(value):
+            return hashlib.sha256(json.dumps(value, sort_keys=True, default=str).encode()).hexdigest()
+        with self.lock:
+            self.state.setdefault('gate_hashes', {}).setdefault(address, []).append(
+                dict(before=mark(before), after=mark(after)))
 
     def failed(self, frame, result):
         """Judgments not passed. A carried one the fresh gate calls unaffected stays passed."""
@@ -1021,8 +1041,62 @@ class Run:
         with self.lock:
             self.state.setdefault('audits', {})[record.get('epoch') or ''] = dict(
                 allowed=record.get('repair_allowed') is True, open=record.get('open', []),
-                next_action=record.get('next_action'))
+                next_action=record.get('next_action'), lane=record.get('subject'))
+            if record.get('recipient'):
+                self.state.setdefault('mail', []).append(dict(
+                    to=record['recipient'], subject=record.get('subject'),
+                    action=record['next_action'], missing=record.get('missing', []),
+                    quoted=record.get('quoted'), also=record.get('also', [])))
+                self.note(f"ariadne: {record.get('subject')} to {record['recipient']}: "
+                          f"{record['next_action']}")
             self.save()
+
+    def audit_stalls(self):
+        """Call Ariadne for each distinct stall: lanes held with nothing left to release them,
+        which includes a red the spot heals did not clear. Lanes held at the same operator for
+        the same kind of reason are one stall, and unchanged evidence is not asked about again."""
+        path = self.scripts/'audit.py'
+        if not path.exists() or not self.state['deferred']:
+            return
+        operators = {n['address']: n['operator'] for n in self.execution['nodes']}
+        stalls = {}
+        for lane, held in sorted(self.state['deferred'].items()):
+            kind = (lane.partition('/')[0], operators.get(held.get('address'), ''),
+                    str(held.get('reason')).partition(':')[0])
+            stalls.setdefault(' | '.join(kind), []).append(lane)
+        audit = module(path)
+        try:
+            hashing = self.keys['supergit']()
+        except LookupError:
+            hashing = None
+        for name, lanes in stalls.items():
+            evidence = hashlib.sha256(json.dumps([[
+                lane, self.state['deferred'][lane].get('address'),
+                self.state['deferred'][lane].get('reason'),
+                sorted(a for a in self.state['accepted'] if a.startswith(lane + '/')),
+                sorted({json.dumps([f['address'], f.get('gates'), f.get('edited')])
+                        for f in self.state['gate_failures']
+                        if f['address'].startswith(lane + '/')}),
+                [r for r in (self.state.get('audit_report') or {}).get('rows', [])
+                 if lane.endswith(':' + r['feature'])]] for lane in lanes],
+                sort_keys=True, default=str).encode()).hexdigest()
+            last = self.state.setdefault('audited', {}).get(name)
+            if last and last['evidence'] == evidence:
+                continue
+            record = audit['audit'](dict(
+                state=json.loads(json.dumps(self.state, default=str)), manifest=self.manifest,
+                report=self.state.get('audit_report'), previous=None, subject=lanes[0], beats={},
+                now=time.time(), budget=30, returned=[], unconsumed=[], env=None, spec=None,
+                doctrine=str(self.auditing) if self.auditing.exists() else None, asked=None,
+                reply=None, canaries=None, changed=None, modules=None, gate_notes={},
+                registry=audit['registry'](self.directory),
+                asked_before=bool(last and last['open'])), self.auditor, hashing)
+            if record is None:
+                continue
+            record['also'] = lanes[1:]
+            audit['publish'](record, self.directory)
+            self.state['audited'][name] = dict(evidence=evidence, open=bool(record['open']))
+            self.audit_ruling(record)
 
     def heal(self, parent, request):
         self.await_frozen(request['owner'])
@@ -1478,6 +1552,9 @@ class Run:
                     self.discard(key)
                 else:
                     self.state['accepted'].update(results)
+                    audits = self.state.get('audits', {})
+                    for subject in [k for k, v in audits.items() if v.get('lane') == key]:
+                        del audits[subject]                # the stall it ruled on is over
                 self.save()
         finally:
             self.local.lane, self.local.reads = None, None
@@ -1657,6 +1734,11 @@ class Run:
                 if not progressed:
                     break
         require(not self.state['active'],'outstanding work')
+        if self.state['deferred']:
+            try:
+                self.audit_stalls()
+            except Exception as error:          # an audit never changes what the run does
+                self.note(f'ariadne could not audit: {type(error).__name__}: {error}')
         if self.state['deferred'] or waiting:
             self.partial(lanes, run, rev, waiting)
         self.state['complete']=True

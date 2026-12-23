@@ -164,6 +164,27 @@ class RetryCheck(Stub):
         self.assertIn('no repair: State', self.attempt())
         self.assertEqual(self.host.state['repairs'], {})
 
+    def test_a_planted_stall_calls_ariadne_once_and_her_ruling_has_a_recipient(self):
+        def held(op, f, r):
+            if f.get('gate') and f['scope'] == 'card:b':
+                r['G2'] = 'MISSING_EVIDENCE'
+        asked = []
+        self.fault = held
+        self.start(auditor=lambda packet: asked.append(packet) or {})
+        self.assertIn('partial', self.attempt())
+        self.assertEqual(len(asked), 1)
+        [mail] = self.host.state['mail']
+        self.assertTrue(mail['to'])
+        self.assertIn('card:b', mail['subject'])
+        self.assertNotEqual(mail['action'], None)
+        self.assertTrue(list((self.host.directory/'audits').glob('*.json')))
+
+        self.start(workspace=self.workspace, resume=True,
+                   auditor=lambda packet: asked.append(packet) or {})
+        with self.assertRaisesRegex(Hold, 'partial'):
+            self.host.resume()
+        self.assertEqual(len(asked), 1, 'asked again about unchanged evidence')
+
     def test_fourth_repair_of_one_feature_is_refused(self):
         heals = []
 
