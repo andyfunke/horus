@@ -152,6 +152,66 @@ class RetryCheck(Stub):
         self.assertIn('attempt limit', self.repeats(3, lambda n: f'evidence {n}'))
         self.assertTrue(self.complete_lane('card:b'))
 
+    def test_no_repair_while_an_audit_leaves_the_card_open(self):
+        def heal(op, f, r):
+            if (f['phase'] == 'review' and f['operator'] == 'megistus.code'
+                    and f['scope'] == 'card:a'):
+                r.update(decision='heal', owner='a', readers=['b'])
+        self.fault = heal
+        self.contested = {('megistus.code', 'card:a')}
+        self.start()
+        self.host.audit_ruling(dict(epoch='a', repair_allowed=False, open=['State'],
+                                    hold=dict(lifts='a newer ruling')))
+        self.assertIn('no repair: State', self.attempt())
+        self.assertEqual(self.host.state['repairs'], {})
+
+    def test_a_planted_stall_calls_ariadne_once_and_her_ruling_has_a_recipient(self):
+        def held(op, f, r):
+            if f.get('gate') and f['scope'] == 'card:b':
+                r['G2'] = 'MISSING_EVIDENCE'
+        asked = []
+        self.fault = held
+        self.start(auditor=lambda packet: asked.append(packet) or {})
+        self.assertIn('partial', self.attempt())
+        self.assertEqual(len(asked), 2, 'an empty reply gets one fresh worker')
+        [mail] = self.host.state['mail']
+        self.assertTrue(mail['to'])
+        self.assertIn('card:b', mail['subject'])
+        self.assertNotEqual(mail['action'], None)
+        self.assertTrue(list((self.host.directory/'audits').glob('*.json')))
+
+        self.start(workspace=self.workspace, resume=True,
+                   auditor=lambda packet: asked.append(packet) or {})
+        with self.assertRaisesRegex(Hold, 'partial'):
+            self.host.resume()
+        self.assertEqual(len(asked), 2, 'asked again about unchanged evidence')
+
+    def test_gate_repair_asks_the_ruling_too(self):
+        def held(op, f, r):
+            if f.get('gate') and f['scope'] == 'card:b' and op != 'megistus.gate_repair':
+                r['G2'] = 'MISSING_EVIDENCE'
+        self.fault = held
+        self.start()
+        self.host.audit_ruling(dict(subject='Testgen/card:b', repair_allowed=False,
+                                    open=['Class'], hold=dict(lifts='a newer ruling')))
+        self.assertIn('no repair: Class', self.attempt())
+        self.assertFalse(self.executed(op='megistus.gate_repair'))
+
+    def test_a_ruling_on_no_live_stop_holds_nothing_and_a_hold_must_lift(self):
+        self.start()
+        self.host.state['frozen']['a'] = 'first'
+        self.host.audit_ruling(dict(epoch=None, repair_allowed=False, open=['State'], hold=None))
+        self.host.may_repair('a')
+        with self.assertRaisesRegex(Hold, 'nothing that lifts it'):
+            self.host.audit_ruling(dict(subject='Build/card:a', repair_allowed=False,
+                                        hold=dict(lifts=None)))
+        self.host.audit_ruling(dict(subject='Build/card:a', repair_allowed=False, open=['Class'],
+                                    hold=dict(lifts='a newer ruling')))
+        with self.assertRaisesRegex(Hold, 'no repair'):
+            self.host.may_repair('a')
+        self.host.state['frozen']['a'] = 'corrected'
+        self.host.may_repair('a')
+
     def test_fourth_repair_of_one_feature_is_refused(self):
         heals = []
 

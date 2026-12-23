@@ -7,6 +7,7 @@ import threading
 import time
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
 from pathlib import Path
+from types import SimpleNamespace
 from uuid import uuid4
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -201,7 +202,8 @@ class Run:
     Busy = Busy
 
     def __init__(self, directory, manifest, workspace, act, *, resume=False, reconcile=None,
-                 settings=None, binding=None, record=None, tools=None, slices=None, snapshot=None):
+                 settings=None, binding=None, record=None, tools=None, slices=None, snapshot=None,
+                 auditor=None):
         self.entries = installed(directory)
         self.entries['horus'] = str(ROOT / ('SKILL.md' if (ROOT/'SKILL.md').exists() else 'PROCEDURE.md'))
         root = Path(directory)
@@ -212,6 +214,10 @@ class Run:
         require('healing' not in manifest, 'Healing needs a suspended parent')
         self.execution = self.compile(self.manifest)
         self.act = act
+        # One read-only worker for Ariadne: auditor(packet) -> reply. Binding it has Horus call
+        # her on a stall; a ruling handed to audit_ruling applies either way.
+        self.auditor = auditor
+        self.auditing = root/'ariadne/PROCEDURE.md'
         self.reconcile = reconcile
         self.binding = binding or {}
         self.record = record
@@ -286,6 +292,8 @@ class Run:
         if resume:
             self.reopen_changed()
         self.state['slices'] = {name: refs for name, (refs, _) in self.packets.items()}
+        if slices:
+            self.state['slice_store'] = str(Path(slices).resolve())
         self.save()
         observer = module(root/'canary/scripts/canary.py')
         self.canonical = observer['canonical']
@@ -404,6 +412,13 @@ class Run:
                 self.state['owned'][path] = dict(sha=sha, step=step, scope=frame.get('scope'))
             self.save()
 
+    def record_refusal(self, frame, result):
+        """A step whose own check refused it. Failing to record it never hides the refusal."""
+        try:
+            self.record_step(frame, result, status='failed', judged=frame.get('judged_files'))
+        except Exception as error:
+            self.note(f"not recorded: {frame['address']}: {type(error).__name__}: {error}")
+
     def record_report(self, frame, body):
         """Heals and test corrections the report made, one node each, then the files it ran."""
         step = f"{frame['run']}/{frame['address']}#{frame.get('attempt', 0)}"
@@ -490,6 +505,8 @@ class Run:
         body = json.loads(row['bytes'])
         rows = body.get('rows')
         require(isinstance(rows, list) and rows, 'the report lists no test')
+        with self.lock:
+            self.state['audit_report'] = body          # a red one too: Ariadne reads it
         with self.lock:
             # Raised whether or not the report is green; the session keeps them for the owner.
             self.state['canaries'] = body.get('canaries') or []
@@ -644,6 +661,21 @@ class Run:
         extra = sorted(set(held) - allowed - set(self.settings['return_tools']))
         require(not extra, f'worker for {op} has tools that are not allowed: ' + ', '.join(extra))
 
+    @staticmethod
+    def window(tool, stall, deadline, default):
+        """Seconds a worker may go without activity: in a tool run the declared deadline,
+        otherwise the stall limit; the fallback where the one that applies is not set."""
+        return (deadline or default) if tool else (stall or deadline or default)
+
+    @classmethod
+    def queued_behind(cls, ahead, now, stall, default):
+        """Whether a call that has said nothing may still be queued: something ahead of it
+        is at work, has not returned and is not silent. Where tokens cannot be observed,
+        none is."""
+        return stall is not None and any(
+            o['first'] is not None and o['end'] is None and now - (o['last'] if o['tool'] is None else o['tool'])
+            <= cls.window(o['tool'] is not None, stall, o['deadline'], default) for o in ahead)
+
     def dispatch(self, actor, op, request):
         """Run the worker where it can be abandoned. A late reply is ignored.
 
@@ -662,10 +694,13 @@ class Run:
             row = self.state['active'].get(request.get('ticket'), {})
             for key in ('heard', 'silent', 'returned'):
                 row.pop(key, None)
-            row.update(sent=time.time(), limit=deadline or limit or default)
+            tool = op == 'horus.run_suite'
+            row.update(sent=time.time(), tool=tool,
+                       limit=self.window(tool, limit, deadline, default))
             self.save()
         saved = dict(at=time.monotonic(), heard=None)
-        state = dict(last=time.monotonic(), tool=None, held=False, ahead=[], first=None, end=None)
+        state = dict(last=time.monotonic(), tool=None, held=False, ahead=[], first=None, end=None,
+                     deadline=deadline, ticket=request.get('ticket'))
         if op == 'horus.run_suite':
             state['tool'] = state['last']
         done, outcome = threading.Event(), {}
@@ -693,21 +728,24 @@ class Run:
         with self.slots:
             state['ahead'] = list(self.calls_in_flight)
             self.calls_in_flight.append(state)
+        if limit is not None:
+            with self.lock:                   # what it may be waiting behind, for a later reader
+                row['ahead'] = [o['ticket'] for o in state['ahead'] if o['ticket']]
+                self.save()
         threading.Thread(target=run, daemon=True).start()
         try:
             step = min(v for v in (limit, deadline, default, 1) if v is not None) / 10
             while not done.wait(step):
                 now = time.monotonic()
-                if state['first'] is None and limit is not None and any(
-                        o['first'] is not None and o['end'] is None and now - o['last'] <= limit
-                        for o in state['ahead']):
-                    # Nothing from this call yet while an earlier one is producing: it may be queued.
+                if state['first'] is None and self.queued_behind(state['ahead'], now, limit, default):
+                    # Nothing from this call yet while an earlier one is at work: it may be queued.
                     state['last'], state['held'] = now, True
                     if state['tool'] is not None and not self.parallel:
                         state['tool'] = now    # nor does a queued test run use up its deadline
                 self.watch(row, state, saved, limit, deadline)
-                if deadline is not None and state['tool'] is not None:
-                    if now - state['tool'] > deadline:
+                if state['tool'] is not None:
+                    if (deadline or limit) is not None \
+                            and now - state['tool'] > self.window(True, limit, deadline, default):
                         raise Uncertain('stalled: deadline passed in ' + op)
                 elif limit is not None and now - state['last'] > limit:
                     raise Uncertain('stalled: no tokens from ' + op)
@@ -733,15 +771,13 @@ class Run:
     def watch(self, row, state, saved, limit, deadline):
         """Put on the ticket what is known of its worker: last heard, the bound, silence."""
         now = time.monotonic()
-        if deadline is not None and state['tool'] is not None:
-            since, bound = state['tool'], deadline
-        else:
-            since = state['last']
-            bound = limit or deadline or self.settings['silent_seconds']
+        tool = state['tool'] is not None
+        since = state['tool'] if tool else state['last']
+        bound = self.window(tool, limit, deadline, self.settings['silent_seconds'])
         quiet = now - since > bound
         with self.lock:
             changed = row.get('limit') != bound or quiet != ('silent' in row)
-            row['limit'] = bound
+            row.update(limit=bound, tool=tool)
             if quiet:
                 row.setdefault('silent', time.time())
             else:
@@ -916,6 +952,8 @@ class Run:
             script = 'report.py'
         if self.code_first and node['operator'] in MECHANICAL:
             frame['mechanical'] = True
+        if central and (self.directory/'audits').is_dir():
+            frame['rulings'] = str(self.directory/'audits')     # report.py --rulings
         if node['operator'] in WRITERS + EDITORS:
             frame['report_files'] = FILES
         if script:
@@ -1013,7 +1051,11 @@ class Run:
         require(not self.canary.observer_gaps, 'missing observation')
         frame['result'] = result
         if central:
-            self.judge_report(frame, result)      # a red report holds here: no decision to take
+            try:
+                self.judge_report(frame, result)  # a red report holds here: no decision to take
+            except Hold:
+                self.record_refusal(frame, result)
+                raise
         if node['operator'] == 'megistus.gate_repair' or (
                 node.get('gate') and (result.get('edited') or self.failed(frame, result))):
             # A failed gate has one route and a repair is judged by the next gate: no decision to take.
@@ -1232,9 +1274,284 @@ class Run:
             with self.lock:
                 self.awaiting.discard(mine)
 
+    def auditor_script(self):
+        path = self.scripts/'audit.py'
+        return module(path) if path.exists() else None
+
+    def audit_ruling(self, record):
+        """Carry one ruling out: who gets it, what it bars, what it reopens. It covers the lane
+        it ruled on and every lane stopped for the same cause."""
+        hold = record.get('hold')
+        require(not hold or hold.get('lifts'), 'ruling refused: its hold names nothing that lifts it')
+        with self.lock:
+            lanes = [record.get('subject') or record.get('epoch') or ''] + list(
+                record.get('also') or [])
+            kept = {k: record.get(k) for k in (
+                'repair_allowed', 'open', 'next_action', 'recipient', 'missing', 'quoted',
+                'refused', 'dependent_claims_to_reopen', 'hold', 'live')}
+            self.record_ruling(lanes, record)
+            for lane in lanes:
+                name = lane.rpartition(':')[2]
+                self.state.setdefault('rulings', {})[lane] = dict(
+                    kept, current=self.revision(name), marks=self.marks(name))
+            if record.get('recipient'):
+                self.state.setdefault('mail', []).append(dict(
+                    to=record['recipient'], subject=lanes[0], also=lanes[1:],
+                    action=record['next_action'], missing=record.get('missing', []),
+                    quoted=record.get('quoted'), refused=record.get('refused', []),
+                    reopen=record.get('dependent_claims_to_reopen', [])))
+                self.note(f"ariadne: {lanes[0]} to {record['recipient']}: {record['next_action']}")
+            if record.get('repair_allowed') is True:
+                for lane in {a.rsplit('/', 1)[0]
+                             for a in record.get('dependent_claims_to_reopen') or []}:
+                    self.discard(lane)
+            self.save()
+
+    def record_ruling(self, lanes, record):
+        """Her ruling is a node like any step, read from the stopped step it rules on."""
+        held = (self.state['deferred'].get(lanes[0]) or {}).get('address')
+        number = len(self.state.get('mail', []))
+        self.record_step(dict(
+            run=self.manifest['execution'], address=f'Audit/{lanes[0]}', attempt=number + 1,
+            operator='ariadne.rule', recipient=record.get('recipient'), scope=lanes[0],
+            requires=[held] if held else []), dict(value=record))
+
+    def decide(self, lane, repair, why):
+        """The owner's answer to a ruling that is still open."""
+        audit = self.auditor_script()
+        with self.lock:
+            ruling = self.state['rulings'][lane]
+            ruling.update(repair_allowed=bool(repair), open=[] if repair else ruling['open'],
+                          hold=None if repair else ruling.get('hold'), live=False,
+                          current=self.revision(lane.rpartition(':')[2]), decided=str(why))
+            book = self.state.get('backup', {}).get(lane)
+            if repair and book and book['aside']:
+                book.update(aside=None, tries=self.backup_script().TRIES - 1)    # one more
+            self.note(f"owner: {lane}: repair {'allowed' if repair else 'refused'}: {why}")
+            self.save()
+        if audit:
+            folder = self.directory/'audits'
+            folder.mkdir(exist_ok=True)
+            (folder/f"{len(list(folder.glob('*.json'))) + 1:03d}-owner.json").write_text(
+                json.dumps(dict(subject=lane, repair_allowed=bool(repair), decided=str(why),
+                                hold=ruling.get('hold'))))
+
+    def marks(self, card):
+        """What the owner of a stop can change to move it: the slice and the frozen tests."""
+        return [(self.state.get('slices') or {}).get(card), (self.state.get('frozen') or {}).get(card)]
+
+    def may_repair(self, card):
+        """Every repair path asks here first. An edited specification or a corrected test is the
+        ruled action done, and lifts the hold."""
+        rulings = self.state.get('rulings') or {}
+        for lane, ruling in list(rulings.items()):
+            marks = ruling.get('marks')
+            # Only something that existed at the ruling and then changed counts.
+            if marks and any(was is not None and was != now for was, now in
+                             zip(marks, self.marks(lane.rpartition(':')[2]))):
+                del rulings[lane]
+                self.note(f'ariadne: hold on {lane} lifted: its specification or tests changed')
+        if rulings:
+            why = self.auditor_script()['barred'](rulings, card, self.revision(card))
+            require(not why, why)
+
+    def backup_script(self):
+        return SimpleNamespace(**module(self.scripts/'backup.py'))
+
+    def book_of(self, lane):
+        return self.state.setdefault('backup', {}).setdefault(lane, self.backup_script().new())
+
+    def count_tries(self):
+        """A rerun is a try when a ruling or an edit it asked for is what reruns the lane."""
+        for lane, book in (self.state.get('backup') or {}).items():
+            name = lane.rpartition(':')[2]
+            moved = lambda was: any(a is not None and a != b
+                                    for a, b in zip(was or [], self.marks(name)))
+            if book['aside'] and moved(book['aside']['marks']):
+                book.update(aside=None, tries=0, ruled=None)
+                self.state.get('rulings', {}).pop(lane, None)
+            ruled, ruling = book['ruled'], (self.state.get('rulings') or {}).get(lane)
+            if not ruled or ruled['acted'] or lane not in self.state['deferred']:
+                continue
+            if moved(ruled['marks']) or (ruling or {}).get('repair_allowed') is True:
+                ruled['acted'] = True
+                book['tries'] += 1
+
+    def red_again(self, lane):
+        """The flash check: the lane stopped again after the retry that was meant to clear it."""
+        ruled = self.book_of(lane)['ruled']
+        held = self.state['deferred'].get(lane)
+        return bool(ruled and ruled['acted'] and held and held['reason'] != 'interrupted'
+                    and held.get('seq', 0) > ruled['seq'])
+
+    def refute(self, lane):
+        book = self.book_of(lane)
+        claim, book['ruled'] = book['ruled']['claim'], None
+        book['refuted'].append(claim)
+        self.state.get('rulings', {}).pop(lane, None)
+        self.record_step(dict(
+            run=self.manifest['execution'], address=f'Audit/{lane}', attempt=len(book['refuted']),
+            operator='ariadne.refuted', recipient=None, scope=lane,
+            requires=[self.state['deferred'][lane]['address']]), dict(value=claim))
+        self.note(f'flash check: {lane} is still red; refuted: {claim}')
+
+    def set_aside(self, lane, why, found=None):
+        """Held for the owner: not rerun, its dependents blocked, never counted as passing."""
+        book, name = self.book_of(lane), lane.rpartition(':')[2]
+        address = self.state['deferred'][lane]['address']
+        book.update(ruled=None, aside=dict(why=why, address=address, found=found,
+                                           marks=self.marks(name)))
+        self.state.setdefault('rulings', {})[lane] = dict(
+            repair_allowed=False, open=['Class'], next_action='owner decides', recipient='owner',
+            missing=[why], quoted=None, refused=[], dependent_claims_to_reopen=[], live=False,
+            hold=dict(reason=why, lifts='an owner decision, or an edited specification or test'),
+            current=self.revision(name), marks=self.marks(name))
+        self.state.setdefault('mail', []).append(dict(
+            to='owner', subject=lane, also=[], action='owner decides', missing=[why], quoted=None,
+            refused=book['refuted'], reopen=[]))
+        self.note(f"set aside: {lane} after {book['tries']} tries: {why}")
+        self.save()
+
+    def loom_rung(self, lane, audit, spec_gaps):
+        """Code only. Rerun from the one step the record names, or hand the lane to the owner."""
+        backup, book = self.backup_script(), self.book_of(lane)
+        if lane not in self.state['deferred']:
+            return
+        address = self.state['deferred'][lane]['address']
+        path, gaps = audit['walk'](audit['read_nodes'](self.directory, self.state), address)
+        found = backup.loom(path, gaps, {a for a, _ in audit['admitted_gates'](self.state)})
+        claim = ['loom', found['node']]
+        if found['verdict'] != 'located':
+            why = 'the loom check cannot tell: ' + found['why']
+        elif not backup.repairable(found, spec_gaps):
+            why = 'code may not repair this failure: ' + found['node']
+        elif claim in book['refuted']:
+            why = 'this step was already rerun and the lane stayed red: ' + found['node']
+        elif book['tries'] >= backup.TRIES:
+            why = f'{backup.TRIES} tries used'
+        elif not self.rerun_from(lane, audit['address_of'](found['node']), audit):
+            why = 'the named step is not one of this lane\'s own: ' + found['node']
+        else:
+            self.state.get('rulings', {}).pop(lane, None)
+            book['tries'] += 1
+            book['ruled'] = dict(claim=claim, marks=self.marks(lane.rpartition(':')[2]),
+                                 seq=self.state['deferred'][lane].get('seq', 0), acted=True)
+            self.note(f"loom check: {lane}: rerun from {found['node']} on the next resume")
+            self.save()
+            return
+        self.set_aside(lane, why, found)
+
+    def rerun_from(self, lane, address, audit):
+        """Forget this step and everything after it, here and in every lane downstream."""
+        order = [n['address'] for n in self.execution['nodes']
+                 if n['job'] + '/' + n['scope'] == lane]
+        if address not in order:
+            return False
+        for later in order[order.index(address):]:
+            self.state['accepted'].pop(later, None)
+            self.state['saved'].get(lane, {}).pop(later, None)
+        stale, _ = audit['reopened']([lane.rpartition(':')[2]], self.manifest['cards'],
+                                     self.manifest['crossings'], self.state['accepted'])
+        job = lane.split('/')[0]
+        for other in {a.rsplit('/', 1)[0] for a in stale} - {lane}:
+            theirs = other.split('/')[0]    # this job and later ones; never what fed it
+            if theirs == job or job in self.execution['after'][theirs]:
+                self.discard(other)
+        return True
+
+    def audit_stalls(self):
+        """Call Ariadne once for each distinct stall, which includes a red the spot heals did not
+        clear and an edited gate. Unchanged evidence is not asked about again. One stall that
+        fails never stops the others."""
+        # Only a host that binds her worker has her on the run; without one nothing changes.
+        audit = self.auditor and self.auditor_script()
+        if not audit:
+            return
+        operators = {n['address']: n['operator'] for n in self.execution['nodes']}
+        try:
+            hashing = self.keys['supergit']()
+        except LookupError:
+            hashing = None
+        for name, lanes in audit['stalls'](self.state, operators).items():
+            try:
+                self.one_stall(name, lanes, audit, hashing)
+            except Exception as error:
+                self.note(f'ariadne could not audit {lanes[0]}: {type(error).__name__}: {error}')
+
+    def one_stall(self, name, lanes, audit, hashing):
+        backup = self.backup_script()
+        lanes = [a for a in lanes if not self.book_of(a)['aside']]
+        if not lanes:
+            return
+        red = [a for a in lanes if self.red_again(a)]
+        for lane in red:
+            self.refute(lane)
+        for lane in [a for a in lanes if self.book_of(a)['refuted']]:
+            self.loom_rung(lane, audit, self.state.get('spec_gaps') or [])
+        lanes = [a for a in lanes if not self.book_of(a)['refuted']]
+        if not lanes:
+            return
+        evidence = hashlib.sha256(json.dumps([[
+            lane, self.state['deferred'].get(lane, {}).get('address'),
+            self.state['deferred'].get(lane, {}).get('reason'),
+            sorted(a for a in self.state['accepted'] if a.startswith(lane + '/')),
+            sorted({json.dumps([f['address'], f.get('gates'), f.get('edited')])
+                    for f in self.state['gate_failures']
+                    if f['address'].startswith(lane + '/')}),
+            [r for r in (self.state.get('audit_report') or {}).get('rows', [])
+             if lane.endswith(':' + r['feature'])]] for lane in lanes],
+            sort_keys=True, default=str).encode()).hexdigest()
+        last = self.state.setdefault('audited', {}).get(name)
+        if last and last['evidence'] == evidence:
+            return
+        asked = dict(
+            state=json.loads(json.dumps(self.state, default=str)), manifest=self.manifest,
+            report=self.state.get('audit_report'), previous=None, subject=lanes[0],
+            also=lanes[1:], beats={}, now=time.time(), budget=30, returned=[],
+            unconsumed=[], env=None, spec=None,
+            nodes=audit['read_nodes'](self.directory, self.state),
+            doctrine=str(self.auditing) if self.auditing.exists() else None, asked=None,
+            reply=None, canaries=None, changed=None, modules=None, gate_notes={},
+            registry=audit['registry'](self.directory),
+            asked_before=bool(last and last['open']))
+        ask = backup.bounded(self.auditor, self.settings['silent_seconds'])
+        record, failed = None, None
+        for attempt in (1, 2):              # the second is one retry with a fresh worker
+            try:
+                record = audit['audit'](dict(asked), ask, hashing)
+                failed = record and record.get('unusable')
+            except Exception as error:
+                failed = f'{type(error).__name__}: {error}'
+            if not failed:
+                break
+            self.note(f'ariadne gave no usable answer on {lanes[0]}: {failed}')
+            if attempt == 1:
+                for lane in lanes:
+                    self.book_of(lane)['tries'] += 1
+        if failed:
+            if record:
+                audit['publish'](record, self.directory)    # kept as the trail, never acted on
+            for lane in lanes:
+                self.loom_rung(lane, audit, self.state.get('spec_gaps') or [])
+            self.state['audited'][name] = dict(evidence=evidence, open=True)
+            return
+        if record is None:
+            return
+        audit['publish'](record, self.directory)
+        self.state['audited'][name] = dict(evidence=evidence, open=bool(record['open']))
+        self.audit_ruling(record)
+        for lane in lanes:
+            held = self.state['deferred'].get(lane)
+            if held:
+                self.book_of(lane)['ruled'] = dict(
+                    claim=[record['Class']['value'], held['address']], acted=False,
+                    marks=self.marks(lane.rpartition(':')[2]), seq=held.get('seq', 0))
+        self.save()
+
     def heal(self, parent, request):
         self.await_frozen(request['owner'])
         with self.lock:
+            self.may_repair(request['owner'])
             done = self.state['repairs'].get(request['owner'], 0)
             require(done < self.settings['repair_limit'],
                     'repair limit reached: ' + str(request['owner']))
@@ -1243,7 +1560,9 @@ class Run:
         # Every repair starts from, and updates, the owner's current revision.
         owner, original = request['owner'], self.revision(request['owner'])
         child = dict(run=uuid4().hex, caller=caller, owner=owner,
-                     original_revision=original, readers=request['readers'])
+                     original_revision=original, readers=request['readers'],
+                     ruled=[lane for lane, r in (self.state.get('rulings') or {}).items()
+                            if lane.rpartition(':')[2] == owner])
         program = self.compile(dict(self.manifest, healing=child))
         with self.lock:
             self.state['children'][child['run']] = child
@@ -1360,6 +1679,7 @@ class Run:
                 record['rounds'] += not again_only
                 self.save()
             if wanted:
+                self.may_repair(self.tested(node['scope']))
                 # A voided verdict (the judge edited) needs no repair, only an honest gate.
                 why = dict(judgments=wanted, notes=state['notes'], judge=state['judge'])
                 made, reply, _ = self.perform(fix, run, revision, dict(context, gate_failure=why), inputs)
@@ -1542,7 +1862,11 @@ class Run:
                 for old in nodes[pos:]:
                     outputs.pop(old['address'],None)
             elif action == 'accept':
-                self.accept(frame,result)
+                try:
+                    self.accept(frame,result)
+                except Hold:
+                    self.record_refusal(frame, result)
+                    raise
                 self.record_step(frame, result, judged=frame.get('judged_files'))
                 if op == 'megistus.test_gate' and n['scope'].startswith('card:'):
                     self.freeze(n['scope'][5:], result['value'])
@@ -1603,7 +1927,10 @@ class Run:
             # Tickets still active were interrupted: their effect is unknown.
             for ticket, row in list(self.state['active'].items()):
                 self.defer(row['lane'] or row['address'], row['address'], 'interrupted', True)
+            self.count_tries()
             for key, held in list(self.state['deferred'].items()):
+                if (self.state.get('backup', {}).get(key) or {}).get('aside'):
+                    continue
                 if held['reconcile'] and not all(
                         self.reconcile and self.reconcile(t, dict(row)) is True
                         for t, row in held['active'].items()):
@@ -1625,8 +1952,9 @@ class Run:
             for t in tickets:
                 del self.state['active'][t]
             old = self.state['deferred'].get(key, {})
+            self.state['seq'] = self.state.get('seq', 0) + 1
             self.state['deferred'][key] = dict(
-                address=address, reason=reason, reconcile=reconcile or old.get('reconcile', False),
+                seq=self.state['seq'], address=address, reason=reason, reconcile=reconcile or old.get('reconcile', False),
                 ticket=next(reversed(tickets), None), active=dict(old.get('active', {}), **tickets))
             self.note(f'held {key} at {address}: {reason}')
             self.save()
@@ -1701,6 +2029,8 @@ class Run:
                     self.discard(key)
                 else:
                     self.state['accepted'].update(results)
+                    self.state.get('rulings', {}).pop(key, None)    # that stall is over
+                    self.state.get('backup', {}).pop(key, None)
                 self.save()
         finally:
             self.local.lane, self.local.reads = None, None
@@ -1880,6 +2210,11 @@ class Run:
                 if not progressed:
                     break
         require(not self.state['active'],'outstanding work')
+        if self.state['deferred'] or any(f['edited'] for f in self.state['gate_failures']):
+            try:
+                self.audit_stalls()
+            except Exception as error:          # an audit never changes what the run does
+                self.note(f'ariadne could not audit: {type(error).__name__}: {error}')
         if self.state['deferred'] or waiting:
             self.partial(lanes, run, rev, waiting)
         self.state['complete']=True
