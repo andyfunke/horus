@@ -36,7 +36,7 @@ def auditor(now, beat, tool, stall, deadline, **rows):
 
 
 def ran(now, last, tool=None, deadline=None, end=None):
-    return dict(end=end, last=last, tool=tool, deadline=deadline)
+    return dict(first=0, end=end, last=last, tool=tool, deadline=deadline)
 
 
 class Timeouts(unittest.TestCase):

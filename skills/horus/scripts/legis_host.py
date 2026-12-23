@@ -662,9 +662,10 @@ class Run:
     @classmethod
     def queued_behind(cls, ahead, now, stall, default):
         """Whether a call that has said nothing may still be queued: something ahead of it
-        has not returned and is not silent. Where tokens cannot be observed, none is."""
+        is at work, has not returned and is not silent. Where tokens cannot be observed,
+        none is."""
         return stall is not None and any(
-            o['end'] is None and now - (o['last'] if o['tool'] is None else o['tool'])
+            o['first'] is not None and o['end'] is None and now - (o['last'] if o['tool'] is None else o['tool'])
             <= cls.window(o['tool'] is not None, stall, o['deadline'], default) for o in ahead)
 
     def dispatch(self, actor, op, request):
