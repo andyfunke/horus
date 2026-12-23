@@ -119,5 +119,44 @@ class Spend(Stub):
         self.assertFalse(self.calls)
 
 
+class RetryCheck(Stub):
+    def repeats(self, count, evidence):
+        taken = []
+
+        def repeat(op, f, r):
+            if (f['phase'] == 'review' and f['operator'] == 'megistus.code'
+                    and f['scope'] == 'card:a' and len(taken) < count):
+                taken.append(1)
+                r.update(decision='repeat', counterexample='same', new_premise=f'wording {len(taken)}')
+            if (f['phase'] == 'execute' and op == 'megistus.code' and f['scope'] == 'card:a'):
+                r['evidence'] = evidence(len(taken))
+        self.fault = repeat
+        self.start()
+        return self.attempt()
+
+    def test_unchanged_failure_with_new_wording_is_refused(self):
+        self.assertIn('spent route', self.repeats(2, lambda n: 'same evidence'))
+
+    def test_changed_evidence_is_allowed(self):
+        self.assertEqual(self.repeats(2, lambda n: f'evidence {n}'), '')
+
+    def test_fourth_attempt_is_set_aside(self):
+        self.assertIn('attempt limit', self.repeats(3, lambda n: f'evidence {n}'))
+        self.assertTrue(self.complete_lane('card:b'))
+
+    def test_fourth_repair_of_one_feature_is_refused(self):
+        heals = []
+
+        def heal(op, f, r):
+            if (f['phase'] == 'review' and f['operator'] == 'megistus.code'
+                    and f['scope'] == 'card:a' and len(heals) < 4):
+                heals.append(1)
+                r.update(decision='heal', owner='a', readers=['b'])
+        self.fault = heal
+        self.start()
+        self.assertIn('repair limit', self.attempt())
+        self.assertEqual(len(self.host.state['children']), 3)
+
+
 if __name__ == '__main__':
     unittest.main()

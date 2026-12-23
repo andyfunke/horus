@@ -91,7 +91,7 @@ class Stub(unittest.TestCase):
             else:
                 r.update(findings=[], no_material_defect=True)
         if op == 'horus.flash':
-            r['revision'] = f['revision'] + '+'
+            r['revision'] = f['revision'] + '.r'
         if op == 'horus.reopen':
             r['readers'] = f['child']['readers']
         if op == 'ada.rejoin':

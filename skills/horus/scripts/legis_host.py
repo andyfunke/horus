@@ -13,6 +13,8 @@ ROOT = Path(__file__).resolve().parents[1]
 # Limits proposed by the patch plan. Run(settings={...}) overrides any of them.
 SETTINGS = dict(
     frame_limit_bytes=120_000,
+    attempt_limit=3,            # attempts at one position
+    repair_limit=3,             # repairs of one feature in a run
 )
 # Calls held back from a spent allowance so the partial package can still ship.
 CLOSING = ('ada.checkpoint', 'horus.partial', 'ada.checkpoint')
@@ -28,6 +30,16 @@ class Hold(RuntimeError):
 def require(test, reason):
     if not test:
         raise Hold(reason)
+
+
+def timeless(value):
+    """Drop ticket ids and times so a retried effect compares by substance."""
+    if isinstance(value, dict):
+        return {k: timeless(v) for k, v in value.items()
+                if k not in ('ticket', 'caller_ticket', 'time', 'timestamp')}
+    if isinstance(value, list):
+        return [timeless(v) for v in value]
+    return value
 
 
 def load(path):
@@ -91,7 +103,8 @@ class Run:
             self.state = dict(identity=self.execution['identity'], active={}, accepted={},
                               attempts={}, jobs={}, children={}, history=[], deferred={},
                               saved={}, partial=None, complete=False,
-                              spend=dict(calls=0, tokens=0), ledger=[])
+                              spend=dict(calls=0, tokens=0), ledger=[],
+                              retry={}, repairs={})
             self.save()
         observer = module(root/'canary/scripts/canary.py')
         self.canonical = observer['canonical']
@@ -268,7 +281,24 @@ class Run:
                                           action,result['evidence']])
             self.save()
 
+    def retry(self, address, key, revisions, result, counterexample):
+        """Refuse a repeat already tried. Premise wording is not part of the key."""
+        raw = json.dumps(timeless([address, revisions, result.get('value'), result.get('evidence'),
+                                   counterexample]), sort_keys=True)
+        digest = hashlib.sha256(raw.encode()).hexdigest()
+        with self.lock:
+            tried = self.state['retry'].setdefault(key, [])
+            require(digest not in tried, 'spent route: unchanged evidence')
+            require(len(tried) + 2 <= self.settings['attempt_limit'], 'attempt limit reached')
+            tried.append(digest)
+            self.save()
+
     def heal(self, parent, request):
+        with self.lock:
+            done = self.state['repairs'].get(request['owner'], 0)
+            require(done < self.settings['repair_limit'],
+                    'repair limit reached: ' + str(request['owner']))
+            self.state['repairs'][request['owner']] = done + 1
         caller = {k:parent[k] for k in ('identity','ticket','attempt','address','operator')}
         child = dict(run=uuid4().hex, caller=caller, owner=request['owner'],
                      original_revision=parent['revision'], readers=request['readers'])
@@ -326,10 +356,9 @@ class Run:
                 revision = ret['revision']
                 context = dict(context, resumed_from=frame['ticket'], repair=ret)
             elif action == 'repeat':
-                token = (n['address'],review.get('new_premise'))
-                require(token[1] and token not in seen and review.get('counterexample'),
-                        'spent route or missing counterexample')
-                seen.add(token)
+                require(review.get('counterexample'), 'missing counterexample')
+                self.retry(n['address'], run + '/' + n['address'], frame['revision'], result,
+                           review['counterexample'])
                 if review.get('repair_failed') and 'caller' in context:
                     pos = 0
                     context.pop('finding', None)
