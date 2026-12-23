@@ -6,7 +6,9 @@ import unittest
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from stub_host import Stub
+from stub_host import Stub, legis_host
+
+sys.path.insert(0, str(Path(os.environ['PATRONS'])/'legis/scripts'))
 import run_suite
 
 SOURCE = 'def double(x):\n    return x * 2\n'

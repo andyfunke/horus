@@ -188,6 +188,8 @@ class Run:
         self.path = self.directory/'CanaryBox.json'
         self.store = self.directory/'refs'
         self.store.mkdir(exist_ok=True)
+        self.scripts = root/'legis/scripts'
+        self.keys = module(self.scripts/'keys.py')
         # Keyed spec and doctrine pieces. A worker is handed its own pieces and no whole file.
         self.slicer = module(root/'legis/scripts/slices.py')
         self.packets = {}
@@ -445,6 +447,10 @@ class Run:
         self.permit(actor, op)
         with self.lock:
             row = self.reserve(actor, op, frame, phase)
+            # Which keys this call held, so a record can be traced to exact bytes.
+            row['keys'] = self.put('keys', dict(
+                script=frame.get('script', {}).get('key'),
+                slice=frame.get('slice', {}).get('keys'), **doctrine))['sha256']
             self.state['active'][frame['ticket']] = dict(
                 address=frame['address'], run=frame['run'], attempt=frame['attempt'],
                 recipient=actor, operator=op, phase=phase, revision=frame['revision'],
@@ -487,6 +493,11 @@ class Run:
                         for k, v in context.items()})
         if self.packets:
             frame['slice'] = self.slice_for(node['scope'])
+        script = self.book['operators'][node['operator']].get('script')
+        if script:
+            # By key, from the pinned Legis copy; a changed file is refused here.
+            reference, path = self.keys['script'](script, self.scripts)
+            frame['script'] = dict(key=reference, path=str(path))
         self.local.address = node['address']
         if enumerating:
             frame.update(case_limit=self.settings['case_limit'],
