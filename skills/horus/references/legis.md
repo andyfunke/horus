@@ -49,6 +49,14 @@ Run(patrons_dir, manifest, session_dir, act, record=..., tools=..., binding=...,
 
 **Frames.** Payloads arrive as {address, sha256} references: frame['read_reference'](reference) opens one.
 
+**Failed gate.** A gate (test, integration, plan, code, wire, root, repair, reader, join) with any judgment not PASS is never accepted and never waits for a decision. Horus stores the judgments and notes, dispatches `megistus.gate_repair` to a worker other than the judge (frame `gate_failure` holds the judgments and notes by reference; `repair_only` is its instruction), then a fresh gate. Judgments that already passed are listed in `carried`; the fresh gate may answer `UNAFFECTED` for one the repair does not bear on. A repair by the judge, or one that changes nothing new, is dropped. After 3 repairs (`gate_repair_limit`) Ada sees the case, the lane is set aside with its open notes and the others continue. A resume looks at a set-aside gate once more as it stands. A gate or repair reply may carry `spec_gaps: [{judgment, note}]`; those are kept in the session for the owner and not repaired.
+
+**Gates are read-only.** Every gate frame carries `read_only`; pass that line to the worker. Give Run `snapshot(frame)`, returning a digest of the files that gate judges. If it differs after the gate, or the reply lists `changed` or `edited`, the verdict is void and a fresh gate runs. Without `snapshot` only the declared edits are caught, and the session records `gate_edit_check`.
+
+**Older sessions.** Before `resume`, `gate_failed(address, notes)` gives a held gate the notes from your stored reply so it goes straight to repair, and `gate_void(address, why)` withdraws a pass whose judge edited. Neither can pass a gate.
+
+**Nothing stops silently.** Each held lane is noted when it is held, and the final error names every unfinished lane with its reason or what it waits for.
+
 **Slices.** Before dispatch, run Legis `slices.py admit SPEC STORE NAMESPACE` with `SUPERGIT` naming Supergit's `hashing.py`. It exits 1 on a gap (a missing rule, type, port, rubric or epoch row); dispatch nothing until the specification is fixed. Give the folder to the run as `slices` (`--slices` on the Chiron command line). Each frame then carries `slice` (`key@revision` references and the file holding just those pieces) and `doctrine` references, and `procedure` names a file cut to that operator. Hand the worker those files and never the specification. After a specification edit, admit into a new folder and resume with it: only lanes whose pieces changed run again.
 
 **Scripts.** A frame whose step has a script carries `script` (`key` and `path`); run that file and write none of your own. Legis `scripts/README.md` lists them all. For Flash Healing run `spot_heal.py` with `--propose` set to one worker call that returns `{"patches": [...]}`, then return the accepted revision; exit 2 means the node is set aside and exit 3 that no node could be named.

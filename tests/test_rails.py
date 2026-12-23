@@ -660,6 +660,120 @@ class Width(Stub):
         self.assertIn('swarm back to 4 after the provider limit', self.notes())
 
 
+class GateRoute(Stub):
+    """A failed gate: repair by another worker, a fresh report-only gate, then set aside."""
+
+    GATES = {'megistus.test_gate': 'Testgen', 'megistus.plan': 'Build', 'megistus.code': 'Build'}
+
+    def failing(self, op_name, times, card='a', **extra):
+        left = [times]
+
+        def fault(op, f, r):
+            if op == op_name and f.get('scope') == 'card:' + card and f['phase'] == 'execute' and left[0]:
+                left[0] -= 1
+                r.update(G3='FAIL', notes='test_x line 4 cannot fail', **extra)
+        self.fault = fault
+
+    def ran(self, op, scope='card:a'):
+        return self.executed(scope, op)
+
+    def test_each_failed_gate_is_repaired_and_judged_afresh(self):
+        for op in self.GATES:
+            self.calls = []
+            self.failing(op, 1)
+            self.start()
+            self.assertEqual(self.attempt(), '', op)
+            self.assertTrue(self.host.complete, op)
+            self.assertEqual(len(self.ran('megistus.gate_repair')), 1, op)
+            self.assertEqual(len(self.ran(op)), 2, op)
+            self.assertFalse([c for c in self.calls if c[1] == "ada.checkpoint" and c[4] == "card:a"], "no decision to take")
+
+    def test_a_gate_that_keeps_failing_is_set_aside_and_the_rest_finish(self):
+        self.failing('megistus.code', 99)
+        self.start()
+        message = self.attempt()
+        self.assertIn('Build/card:a: set aside', message)
+        self.assertIn('test_x line 4 cannot fail', message)
+        self.assertIn('Wiring/edge:a-b waits for Build/card:a', message)
+        self.assertEqual(len(self.ran('megistus.gate_repair')), 3)
+        self.assertEqual(len(self.ran('megistus.code')), 4)
+        self.assertFalse(self.accepted('Build/card:a/09'))
+        self.assertTrue(self.complete_lane('card:b') and self.complete_lane('card:c'))
+        self.assertEqual(sum(c[1] == "ada.checkpoint" and c[4] == "card:a" for c in self.calls), 1)
+
+    def test_a_gate_that_edits_is_refused(self):
+        edits = [True]
+        files = {}
+
+        def fault(op, f, r):
+            if op == 'megistus.test_gate' and f.get('scope') == 'card:a' and f['phase'] == 'execute' and edits:
+                edits.pop()
+                files['card:a'] = 'changed by the judge'
+        self.fault = fault
+        self.start(snapshot=lambda f: files.get(f['scope'], 'as written'))
+        self.assertEqual(self.attempt(), '')
+        self.assertEqual(len(self.ran('megistus.test_gate')), 2, 'the editor was believed')
+        self.assertFalse(self.ran('megistus.gate_repair'))
+        self.assertIn(True, [f.get('edited') for f in self.host.state['gate_failures']])
+
+    def test_a_specification_gap_is_kept_for_the_owner(self):
+        self.failing('megistus.test_gate', 99, spec_gaps=[dict(judgment='G3', note='no name given')])
+        self.start()
+        self.assertIn('specification gap', self.attempt())
+        self.assertFalse(self.ran('megistus.gate_repair'))
+        self.assertEqual(self.host.state['spec_gaps'][0]['note'], 'no name given')
+
+    def test_resume_enters_repair_from_the_stored_record(self):
+        workspace = Path(self.temp.name)/'stored'
+
+        class Killed(BaseException):
+            pass
+
+        def first(op, f, r):
+            if op == 'megistus.test_gate' and f.get('scope') == 'card:a' and f['phase'] == 'execute':
+                r.update(G2='FAIL', notes='missing case')
+            if op == 'megistus.gate_repair':
+                raise Killed
+        self.fault = first
+        self.start(workspace=workspace)
+        with self.assertRaises(BaseException):
+            self.host.run(4)
+        before = dict(self.host.state['accepted'])
+        self.fault, self.calls = None, []
+        self.start(workspace=workspace, resume=True, reconcile=lambda t, row: True)
+        self.host.resume(4)
+        self.assertTrue(self.host.complete)
+        order = [c[1] for c in self.executed('card:a') if c[3].startswith('Testgen/')]
+        self.assertEqual(order[:2], ['megistus.gate_repair', 'megistus.test_gate'])
+        for address, result in before.items():
+            self.assertEqual(self.host.state['accepted'][address], result, address)
+
+    def test_an_old_hold_takes_the_hosts_notes_and_a_bad_pass_is_withdrawn(self):
+        workspace = Path(self.temp.name)/'old'
+
+        def first(op, f, r):
+            if op == 'megistus.test_gate' and f.get('scope') == 'card:a' and f['phase'] == 'execute':
+                r['G2'] = 'FAIL'
+        self.fault = first
+        self.start(workspace=workspace, settings=dict(gate_repair_limit=0))
+        self.assertIn('set aside', self.attempt())
+        self.fault, self.calls = None, []
+        self.start(workspace=workspace, resume=True)
+        lane, = self.host.state['deferred']
+        address = self.host.state['deferred'][lane]['address']
+        self.host.gate_failed(address, 'the stored reply said: add the keychain case')
+        self.assertRaises(Hold, self.host.gate_failed, 'Testgen/card:b/06', 'not held')
+        passed = next(a for a in self.host.state['accepted']
+                      if a.startswith('Testgen/card:b/') and a.endswith('06'))
+        self.host.gate_void(passed, 'the judge edited its tests')
+        self.host.resume(4)
+        self.assertTrue(self.host.complete)
+        self.assertEqual([c[1] for c in self.executed('card:a') if c[3].startswith('Testgen/')][:2],
+                         ['megistus.gate_repair', 'megistus.test_gate'])
+        self.assertEqual([c[1] for c in self.executed('card:b') if c[3].startswith('Testgen/')],
+                         ['megistus.test_gate', 'horus.settle', 'canary.settle', 'reaper.inquire'][:1])
+
+
 class NoOtherEnumeration(Stub):
     def test_every_other_step_is_told_not_to_enumerate(self):
         seen = []

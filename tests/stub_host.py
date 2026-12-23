@@ -81,6 +81,8 @@ class Stub(unittest.TestCase):
                  authorization='fixture', preservation=True,
                  current_expansion=True, search_exhausted=True, actor=f'worker:{actor}',
                  **dict.fromkeys(guards['megistus'], 'PASS'))
+        if op == 'megistus.gate_repair':
+            r.update(actor='worker:repairer', value='repair ' + f['ticket'], changed=['one file'])
         if phase == 'select':
             r['decision'] = 'dispatch'
         if phase == 'execute' and op == 'hecate.enumerate':

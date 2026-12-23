@@ -16,6 +16,7 @@ SETTINGS = dict(
     frame_limit_bytes=120_000,
     attempt_limit=3,            # attempts at one position
     repair_limit=3,             # repairs of one feature in a run
+    gate_repair_limit=3,        # repair rounds of one failed gate before the feature is set aside
     stall_seconds=30,           # silence during inference; None where tokens cannot be observed
     provider_retry_limit=5,     # provider-limit retries of one send
     case_limit=40,              # leaves kept from one Hecate enumeration
@@ -41,7 +42,7 @@ ADA_OPERATORS = ('horus.wire', 'horus.swarm_collect', 'horus.root_join', 'horus.
                  'horus.partial', 'horus.settle')
 FAULTS = ('fault', 'branch', 'caller', 'child', 'counterexample', 'repair', 'finding')
 # Context that carries worker results travels by reference.
-BY_REFERENCE = ('fault', 'operand', 'finding', 'repair', 'counterexample', 'branch',
+BY_REFERENCE = ('gate_failure', 'fault', 'operand', 'finding', 'repair', 'counterexample', 'branch',
                 'branch_result', 'residuals', 'suites', 'gate_failures', 'findings')
 
 
@@ -90,6 +91,18 @@ def load(path):
 
 NO_ENUMERATION = ('Do not call Triple Hecate or expand a set of cases or causes, even where your '
                   'procedure says to. Work only on what this step names.')
+
+
+READ_ONLY = ('Report only. Change no file. A gate that edits what it judges is refused. Reply '
+             'notes: what failed, naming the test, file and line, for each judgment that is not PASS; '
+             'and spec_gaps: [{judgment, note}] where only the specification can settle it.')
+REPAIR = ('Fix only what the failed judgments name, using the notes and the specification slice. '
+          'Change no frozen test. Do not judge your own work. Reply value (what you produced), '
+          'changed (the files), and spec_gaps: [{judgment, note}] for anything only the '
+          'specification can settle.')
+# Books a session may have started on and resume here: the compiled order is the same.
+# aa69... (Legis f4ea379) differs only by the script names on two operators.
+SAME_ORDER_BOOKS = ('aa6995d30ee35f732c0588b3e97411c93998d72925c3cd7aef3fb8fb89892f99',)
 
 
 def bounded(tree, limit, size):
@@ -168,7 +181,7 @@ class Run:
     Busy = Busy
 
     def __init__(self, directory, manifest, workspace, act, *, resume=False, reconcile=None,
-                 settings=None, binding=None, record=None, tools=None, slices=None):
+                 settings=None, binding=None, record=None, tools=None, slices=None, snapshot=None):
         self.entries = installed(directory)
         self.entries['horus'] = str(ROOT / ('SKILL.md' if (ROOT/'SKILL.md').exists() else 'PROCEDURE.md'))
         root = Path(directory)
@@ -183,7 +196,12 @@ class Run:
         self.binding = binding or {}
         self.record = record
         self.tools = tools
+        self.snapshot = snapshot      # host callable: a digest of the files a gate judges
         self.settings = dict(SETTINGS, **(settings or {}))
+        # A repair position runs under the bounds of the gate it serves unless given its own.
+        if 'megistus.test_gate' in self.binding:
+            self.binding = dict(self.binding)
+            self.binding.setdefault('megistus.gate_repair', dict(self.binding['megistus.test_gate']))
         self.local = threading.local()
         # Concurrency halves on a provider limit and recovers one slot per clean window.
         self.capacity = self.limit = 1
@@ -213,7 +231,11 @@ class Run:
         if resume:
             require(self.path.exists() and self.path.stat().st_size, 'no session to resume')
             self.state = load(self.path)
-            require(self.state['identity'] == self.execution['identity'], 'changed session identity')
+            saved, now = self.state['identity'], self.execution['identity']
+            if saved.get('book') in SAME_ORDER_BOOKS:
+                saved = dict(saved, book=now['book'])
+            require(saved == now, 'changed session identity')
+            self.state['identity'] = now
         else:
             try:
                 self.path.touch(exist_ok=False)
@@ -595,7 +617,7 @@ class Run:
                         for k, v in context.items()})
         if self.packets:
             frame['slice'] = self.slice_for(node['scope'])
-        script = self.book['operators'][node['operator']].get('script')
+        script = self.book['operators'].get(node['operator'], {}).get('script')
         if script:
             # By key, from the pinned Legis copy; a changed file is refused here.
             reference, path = self.keys['script'](script, self.scripts)
@@ -606,6 +628,10 @@ class Run:
                          case_bytes=self.settings['case_bytes'])
         elif getattr(self.local, 'reads', None):
             frame['producers'] = dict(self.local.reads)
+        if node.get('gate'):
+            frame['read_only'] = READ_ONLY
+        if node['operator'] == 'megistus.gate_repair':
+            frame['repair_only'] = REPAIR
         if not enumerating:
             # Some pinned procedures (Reaper step 5, Ada, Janus) still call Hecate themselves.
             frame['no_enumeration'] = NO_ENUMERATION
@@ -645,7 +671,11 @@ class Run:
             return json.loads(raw)
 
         frame['read_instruction'] = read_instruction
+        judged = self.judged(frame) if node.get('gate') else None
         result = self.invoke(node['recipient'], node['operator'], frame, 'execute')
+        if node.get('gate'):
+            result = dict(result, edited=bool(result.get('edited') or result.get('changed'))
+                          or self.judged(frame) != judged)
         require(result.get('output') == node['output'] and 'value' in result, 'wrong output')
         del frame['read_instruction']
         require(len(observed)==1, 'recipient skipped instruction')
@@ -660,12 +690,29 @@ class Run:
         frame.update(selection=selection, observation=observed[0])
         require(not self.canary.observer_gaps, 'missing observation')
         frame['result'] = result
-        if clean and self.passes(frame, result):
+        if node['operator'] == 'megistus.gate_repair' or (
+                node.get('gate') and (result.get('edited') or self.failed(frame, result))):
+            # A failed gate has one route and a repair is judged by the next gate: no decision to take.
+            review = dict(ticket=ticket, decision='accept', by_rule=True, evidence='rule: gate route')
+        elif clean and self.passes(frame, result):
             review = dict(ticket=ticket, decision='accept', by_rule=True,
                           evidence='rule: guards passed')
         else:
             review = self.invoke('lovelace','ada.checkpoint',frame,'review')
         return frame, result, review
+
+    def judged(self, frame):
+        """The host's digest of the files under judgment, or None when it cannot give one."""
+        if not self.snapshot:
+            self.state['gate_edit_check'] = 'off: the host gave no snapshot'
+            return None
+        return self.snapshot({k: v for k, v in frame.items() if not callable(v)})
+
+    def failed(self, frame, result):
+        """Judgments not passed. A carried one the fresh gate calls unaffected stays passed."""
+        carried = frame.get('carried') or ()
+        return [k for k in self.guards['megistus'] if result.get(k) != 'PASS'
+                and not (result.get(k) == 'UNAFFECTED' and k in carried)]
 
     def passes(self, frame, result):
         """A current passing expected return: no counterexample, stall or finding."""
@@ -793,13 +840,12 @@ class Run:
             raise Stale('revision replaced during ' + frame['address'])
         if frame.get('gate'):
             require(result.get('claim') == frame['address'] and
-                    all(result.get(k) == 'PASS' for k in self.guards['megistus']),
-                    'unqualified crossing: ' + (', '.join(
-                        k for k in self.guards['megistus'] if result.get(k) != 'PASS')
-                        or 'wrong claim'))
+                    not self.failed(frame, result) and not result.get('edited'),
+                    'unqualified crossing: ' + (', '.join(self.failed(frame, result)) or 'wrong claim'))
             records = result.get('records') or {}
             for k in self.guards['megistus']:
-                self.receipt(records.get(k), frame, 'gate', k)
+                if result.get(k) == 'PASS':    # a carried one was checked when it passed
+                    self.receipt(records.get(k), frame, 'gate', k)
         if op in PRODUCERS:
             require(result.get('actor'), 'unnamed producer')
         if op == 'horus.run_suite':
@@ -880,6 +926,166 @@ class Run:
             self.state['reads'][key] = dict(reads)
         return ret
 
+    def gate_record(self, run, node):
+        with self.lock:
+            return self.state.setdefault('gate_repairs', {}).setdefault(
+                run + '/' + node['address'], dict(rounds=0, seen=[], open=None))
+
+    def keep_failure(self, record, node, frame, result):
+        """Store a failed or void verdict with its notes, so it survives a stop."""
+        failed, carried = [], dict((record['open'] or {}).get('carried') or {})
+        if result.get('edited'):
+            carried = {}                        # a judge that edited proves nothing
+        else:
+            failed = self.failed(frame, result)
+            for k in self.guards['megistus']:
+                if k in failed:
+                    carried.pop(k, None)
+                elif result.get(k) == 'PASS':
+                    reference = (result.get('records') or {}).get(k)
+                    try:
+                        self.receipt(reference, frame, 'gate', k)
+                        carried[k] = reference
+                    except Hold:
+                        failed.append(k)        # a pass with no record behind it
+        with self.lock:
+            record['open'] = dict(failed=failed, carried=carried, edited=bool(result.get('edited')),
+                                  notes=result.get('notes'), judge=result.get('actor'),
+                                  gaps=result.get('spec_gaps') or [])
+            self.state['gate_failures'].append(dict(address=node['address'], gates=failed,
+                                                    edited=bool(result.get('edited'))))
+            self.save()
+
+    def spec_gaps(self, node, found):
+        """Keep what only the specification can settle, for the owner. Returns its judgments."""
+        named = set()
+        with self.lock:
+            gaps = self.state.setdefault('spec_gaps', [])
+            for gap in found:
+                if isinstance(gap, dict) and gap.get('note'):
+                    row = dict(address=node['address'], judgment=gap.get('judgment'), note=gap['note'])
+                    named.add(row['judgment'])
+                    if row not in gaps:
+                        gaps.append(row)
+        return named
+
+    def gate_route(self, node, run, revision, context, inputs, frame, result):
+        """A failed gate: a repair by someone other than the judge, then a fresh report-only gate.
+
+        Returns the gate that passed. At the cap the lane is set aside with its open notes.
+        """
+        record = self.gate_record(run, node)
+        if result is not None:
+            self.fail_gate(record, node, frame, result)
+        fix = dict({k: v for k, v in node.items() if k not in ('gate', 'restart')},
+                   operator='megistus.gate_repair', output='gate_repair',
+                   address=node['address'] + '/repair')
+        changed = None
+        while True:
+            state = record['open']
+            gaps = self.spec_gaps(node, state['gaps'])
+            # On resume a set-aside gate is looked at once more, as it stands: no repair.
+            again_only = record.pop('recheck', False)
+            wanted = [] if again_only else [k for k in state['failed'] if k not in gaps]
+            require(again_only or not state['failed'] or wanted,
+                    'set aside: specification gap for the owner: ' + str(state['gaps'])[:600])
+            if not again_only and record['rounds'] >= self.settings['gate_repair_limit'] \
+                    and frame is not None:
+                # Ada sees what is being set aside. No decision of hers can pass a failed gate.
+                self.invoke('lovelace', 'ada.checkpoint', frame, 'review')
+                self.retire(frame, result, 'set aside')
+            require(again_only or record['rounds'] < self.settings['gate_repair_limit'],
+                    f"set aside: {node['address']} still fails {', '.join(state['failed']) or 'read-only'}"
+                    f" after {record['rounds']} repairs; open notes: {str(state['notes'])[:600]}")
+            with self.lock:
+                record['rounds'] += not again_only
+                self.save()
+            if wanted:
+                # A voided verdict (the judge edited) needs no repair, only an honest gate.
+                why = dict(judgments=wanted, notes=state['notes'], judge=state['judge'])
+                made, reply, _ = self.perform(fix, run, revision, dict(context, gate_failure=why), inputs)
+                self.retire(made, reply, 'gate repair')
+                self.spec_gaps(node, reply.get('spec_gaps') or [])
+                if (reply.get('current') is not True or not reply.get('actor')
+                        or reply['actor'] == state['judge'] or reply.get('stall')):
+                    self.note(f"{node['address']}: repair refused (not current, unnamed or by the judge)")
+                    continue
+                after = self.judged(dict(made, gate=node['gate']))
+                mark = hashlib.sha256(json.dumps(timeless(
+                    [after, reply.get('value'), reply.get('changed')]), sort_keys=True).encode()).hexdigest()
+                if mark in record['seen']:
+                    self.note(f"{node['address']}: repeated repair dropped")
+                    continue
+                with self.lock:
+                    record['seen'].append(mark)
+                    if reply['actor'] not in self.state['producers']:
+                        self.state['producers'].append(reply['actor'])
+                    self.save()
+                changed = self.put(node['address'] + '/repaired', reply)
+            again = dict(context, carried=sorted(state['carried']),
+                         gate_failure=dict(judgments=wanted, notes=state['notes']))
+            if changed:
+                again['repaired'] = changed
+            frame, result, review = self.perform(node, run, revision, again, inputs)
+            if not result.get('edited') and not self.failed(frame, result):
+                with self.lock:
+                    record['open'] = None
+                    self.save()
+                return frame, result, review
+            self.fail_gate(record, node, frame, result)
+
+    def fail_gate(self, record, node, frame, result):
+        self.keep_failure(record, node, frame, result)
+        self.retire(frame, result, 'gate failed')
+
+    def freeze(self, card, tests):
+        with self.lock:
+            before = self.state['frozen'].get(card)
+            self.state['frozen'][card] = tests
+            if before is not None and before != tests:
+                for job in self.execution['follows']:
+                    self.discard(f'{job}/card:{card}')     # built against tests that changed
+
+    def gate_failed(self, address, notes, judgments=None):
+        """Record a failure the run already holds, from the host's stored reply, so that
+        resume enters repair at once. It can only fail a gate, never pass one."""
+        lane, node = self.gate_at(address)
+        with self.lock:
+            require(self.state['deferred'].get(lane, {}).get('address') == address,
+                    'no held lane at ' + address)
+            seen = [f['gates'] for f in self.state['gate_failures'] if f['address'] == address]
+            failed = judgments or (seen[-1] if seen else None)
+            require(failed, 'no failed judgment on record for ' + address)
+            self.gate_record(self.manifest['execution'], node)['open'] = dict(
+                failed=list(failed), carried={}, edited=False, notes=notes, judge=None, gaps=[])
+            self.save()
+
+    def gate_void(self, address, why):
+        """Withdraw a pass, for a gate that edited what it judged. A fresh gate runs on resume."""
+        lane, node = self.gate_at(address)
+        with self.lock:
+            require(address in self.state['accepted'], 'not accepted: ' + address)
+            job, _, scope = lane.partition('/')
+            chain = [n['address'] for n in self.lanes()[job][scope]]
+            later = chain[chain.index(address):]
+            kept = {a: self.state['accepted'].pop(a) for a in chain if a not in later
+                    and a in self.state['accepted']}
+            for a in later:
+                self.state['accepted'].pop(a, None)
+            self.state['saved'][lane] = kept
+            self.state['jobs'].pop(job, None)
+            self.discard(job + '/CUT')
+            self.state.update(partial=None, complete=False)
+            self.note(f'pass withdrawn at {address}: {why}')
+            self.save()
+
+    def gate_at(self, address):
+        lane = address.rsplit('/', 1)[0]
+        job, _, scope = lane.partition('/')
+        nodes = {n['address']: n for n in self.lanes().get(job, {}).get(scope, [])}
+        require(nodes.get(address, {}).get('gate'), 'not a gate position: ' + address)
+        return lane, nodes[address]
+
     def lane(self, nodes, run, revision, context, saved=None):
         outputs, seen = {}, set()
         indexes = {n['address']:i for i,n in enumerate(nodes)}
@@ -898,13 +1104,15 @@ class Run:
                           if n['scope'] != 'CUT' or p in outputs or p in self.state['accepted']}
             if op == 'horus.flash':
                 require(context.get('finding',{}).get('grant'), 'no grant')
-            frame, result, review = self.perform(n, run, revision, context, inputs)
+            open_gate = self.gate_record(run, n)['open'] if n.get('gate') else None
+            if open_gate:
+                frame = result = review = None      # the failure is already on record
+            else:
+                frame, result, review = self.perform(n, run, revision, context, inputs)
+            if n.get('gate') and (open_gate or result.get('edited') or self.failed(frame, result)):
+                frame, result, review = self.gate_route(n, run, revision, context, inputs,
+                                                        frame, result)
             action = review['decision']
-            if frame.get('gate'):
-                failed = [k for k in self.guards['megistus'] if result.get(k) != 'PASS']
-                if failed:
-                    with self.lock:
-                        self.state['gate_failures'].append(dict(address=n['address'], gates=failed))
             if op == 'reaper.inquire' and 'child' not in context:
                 # A finding stays open until a heal receipt closes it, whatever Ada decides.
                 for found in self.reported(result):
@@ -950,16 +1158,15 @@ class Run:
                     context.pop('finding', None)
                     context['fault'] = result
                 else:
-                    require(n.get('restart') in indexes, 'no restart for position')
-                    pos = indexes[n['restart']]
+                    # A position outside any loop repeats itself.
+                    pos = indexes.get(n.get('restart'), pos)
                 context['counterexample'] = review
                 for old in nodes[pos:]:
                     outputs.pop(old['address'],None)
             elif action == 'accept':
                 self.accept(frame,result)
                 if op == 'megistus.test_gate' and n['scope'].startswith('card:'):
-                    with self.lock:
-                        self.state['frozen'][n['scope'][5:]] = result['value']
+                    self.freeze(n['scope'][5:], result['value'])
                 if op == 'megistus.root_integration_testgen':
                     with self.lock:
                         self.state['frozen']['ROOT'] = result['value']
@@ -1023,6 +1230,9 @@ class Run:
                         for t, row in held['active'].items()):
                     continue
                 del self.state['deferred'][key]
+            for record in self.state.get('gate_repairs', {}).values():
+                if record['open'] and record['rounds'] >= self.settings['gate_repair_limit']:
+                    record['recheck'] = True
             self.state['partial'] = None
             self.save()
         return self.drive(capacity)
@@ -1037,6 +1247,7 @@ class Run:
             self.state['deferred'][key] = dict(
                 address=address, reason=reason, reconcile=reconcile or old.get('reconcile', False),
                 ticket=next(reversed(tickets), None), active=dict(old.get('active', {}), **tickets))
+            self.note(f'held {key} at {address}: {reason}')
             self.save()
 
     def lanes(self):
@@ -1292,7 +1503,12 @@ class Run:
         """Ship what was accepted with the residual list; the session stays resumable."""
         residuals = [dict(lane=k, state='deferred', address=v['address'], reason=v['reason'])
                      for k, v in sorted(self.state['deferred'].items())]
-        residuals += [dict(lane=k, state='waiting') for k in sorted(waiting)]
+        lanes = self.lanes()
+        held = set(self.state['deferred']) | waiting
+        for k in sorted(waiting):
+            job, _, scope = k.partition('/')
+            on = self.blocked(lanes, job, scope, waiting - {k}) if scope in lanes.get(job, {}) else None
+            residuals.append(dict(lane=k, state='waiting', on=on or ', '.join(sorted(held - {k})[:3])))
         residuals += [dict(finding=k, state='unanswered', owner=self.state['findings'][k]['owner'],
                            reason='unanswered finding: ' + k) for k in self.open_findings()]
         package = dict(accepted=self.bundle(self.state['accepted']), residuals=residuals)
@@ -1315,5 +1531,7 @@ class Run:
                 self.local.lane = None
                 self.local.closing = False
             self.save()
-        reasons = sorted({r['reason'] for r in residuals if 'reason' in r})
+        reasons = [f"{r['lane']}: {r['reason']}" if 'lane' in r else r['reason']
+                   for r in residuals if 'reason' in r]
+        reasons += [f"{r['lane']} waits for {r['on']}" for r in residuals if r.get('state') == 'waiting']
         raise Hold(f"partial: {len(residuals)} residuals; " + '; '.join(reasons))
