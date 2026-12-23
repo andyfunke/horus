@@ -421,6 +421,8 @@ class Run:
                         for o in state['ahead']):
                     # Nothing from this call yet while an earlier one is producing: it may be queued.
                     state['last'], state['held'] = now, True
+                    if state['tool'] is not None and not self.parallel:
+                        state['tool'] = now    # nor does a queued test run use up its deadline
                 if deadline is not None and state['tool'] is not None:
                     if now - state['tool'] > deadline:
                         raise Uncertain('stalled: deadline passed in ' + op)
