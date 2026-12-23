@@ -20,6 +20,7 @@ SETTINGS = dict(
     repair_limit=3,             # repairs of one feature in a run
     gate_repair_limit=3,        # repair rounds of one failed gate before the feature is set aside
     stall_seconds=30,           # silence during inference; None where tokens cannot be observed
+    silent_seconds=900,         # when a ticket with no other bound is marked silent
     provider_retry_limit=5,     # provider-limit retries of one send
     case_limit=40,              # leaves kept from one Hecate enumeration
     case_bytes=8_000,           # size of the kept case tree
@@ -652,18 +653,45 @@ class Run:
         extra = sorted(set(held) - allowed - set(self.settings['return_tools']))
         require(not extra, f'worker for {op} has tools that are not allowed: ' + ', '.join(extra))
 
+    @staticmethod
+    def window(tool, stall, deadline, default):
+        """Seconds a worker may go without activity: in a tool run the declared deadline,
+        otherwise the stall limit; the fallback where the one that applies is not set."""
+        return (deadline or default) if tool else (stall or deadline or default)
+
+    @classmethod
+    def waiting(cls, ahead, now, stall, default):
+        """Whether a call that has said nothing may still be queued: something ahead of it
+        has not returned and is not silent. Where tokens cannot be observed, none is."""
+        return stall is not None and any(
+            o['end'] is None and now - (o['last'] if o['tool'] is None else o['tool'])
+            <= cls.window(o['tool'] is not None, stall, o['deadline'], default) for o in ahead)
+
     def dispatch(self, actor, op, request):
         """Run the worker where it can be abandoned. A late reply is ignored.
 
         Silence for stall_seconds during inference marks a stall. A worker that reports
         request['activity']('tool') is running a tool or test, bounded by the
         operator's declared deadline instead.
+
+        The ticket carries, in epoch seconds, when it was sent, when the worker was last heard,
+        the limit in force (seconds) and, once that passes with nothing heard, when it went
+        silent. Nothing is recorded as heard unless the host reported it.
         """
         limit = self.settings['stall_seconds']
         deadline = self.binding.get(op, {}).get('deadline')
-        if limit is None and deadline is None:
-            return self.act(actor, op, request)
-        state = dict(last=time.monotonic(), tool=None, held=False, ahead=[], first=None, end=None)
+        default = self.settings['silent_seconds']
+        with self.lock:
+            row = self.state['active'].get(request.get('ticket'), {})
+            for key in ('heard', 'silent', 'returned'):
+                row.pop(key, None)
+            tool = op == 'horus.run_suite'
+            row.update(sent=time.time(), tool=tool,
+                       limit=self.window(tool, limit, deadline, default))
+            self.save()
+        saved = dict(at=time.monotonic(), heard=None)
+        state = dict(last=time.monotonic(), tool=None, held=False, ahead=[], first=None, end=None,
+                     deadline=deadline, ticket=request.get('ticket'))
         if op == 'horus.run_suite':
             state['tool'] = state['last']
         done, outcome = threading.Event(), {}
@@ -677,9 +705,7 @@ class Run:
                 self.parallel = True      # both went on producing side by side
             state['last'] = time.monotonic()
             state['tool'] = (state['tool'] or state['last']) if kind == 'tool' else None
-            row = self.state['active'].get(request.get('ticket'))
-            if row is not None:
-                row['beat'] = time.time()           # on the ticket, so a silent worker shows
+            state['heard'] = time.time()
 
         def run():
             try:
@@ -693,20 +719,24 @@ class Run:
         with self.slots:
             state['ahead'] = list(self.calls_in_flight)
             self.calls_in_flight.append(state)
+        if limit is not None:
+            with self.lock:                   # what it may be waiting behind, for a later reader
+                row['ahead'] = [o['ticket'] for o in state['ahead'] if o['ticket']]
+                self.save()
         threading.Thread(target=run, daemon=True).start()
         try:
-            step = min(v for v in (limit, deadline, 1) if v is not None) / 10
+            step = min(v for v in (limit, deadline, default, 1) if v is not None) / 10
             while not done.wait(step):
                 now = time.monotonic()
-                if state['first'] is None and limit is not None and any(
-                        o['first'] is not None and o['end'] is None and now - o['last'] <= limit
-                        for o in state['ahead']):
-                    # Nothing from this call yet while an earlier one is producing: it may be queued.
+                if state['first'] is None and self.waiting(state['ahead'], now, limit, default):
+                    # Nothing from this call yet while an earlier one is at work: it may be queued.
                     state['last'], state['held'] = now, True
                     if state['tool'] is not None and not self.parallel:
                         state['tool'] = now    # nor does a queued test run use up its deadline
-                if deadline is not None and state['tool'] is not None:
-                    if now - state['tool'] > deadline:
+                self.watch(row, state, saved, limit, deadline)
+                if state['tool'] is not None:
+                    if (deadline or limit) is not None \
+                            and now - state['tool'] > self.window(True, limit, deadline, default):
                         raise Uncertain('stalled: deadline passed in ' + op)
                 elif limit is not None and now - state['last'] > limit:
                     raise Uncertain('stalled: no tokens from ' + op)
@@ -722,6 +752,35 @@ class Run:
             state['end'] = state['end'] or time.monotonic()
             with self.slots:
                 self.calls_in_flight.remove(state)
+            with self.lock:
+                if state.get('heard'):
+                    row['heard'] = state['heard']
+                if done.is_set():
+                    row['returned'] = time.time()
+                self.save()
+
+    def watch(self, row, state, saved, limit, deadline):
+        """Put on the ticket what is known of its worker: last heard, the bound, silence."""
+        now = time.monotonic()
+        tool = state['tool'] is not None
+        since = state['tool'] if tool else state['last']
+        bound = self.window(tool, limit, deadline, self.settings['silent_seconds'])
+        quiet = now - since > bound
+        with self.lock:
+            changed = row.get('limit') != bound or quiet != ('silent' in row)
+            row.update(limit=bound, tool=tool)
+            if quiet:
+                row.setdefault('silent', time.time())
+            else:
+                row.pop('silent', None)
+            # A beat alone is written to disk at intervals, not on every token.
+            if state.get('heard') != saved['heard'] and (changed or now - saved['at'] >= min(bound / 4, 5)):
+                changed = True
+            if state.get('heard'):
+                row['heard'] = state['heard']
+            if changed:
+                saved.update(at=now, heard=state.get('heard'))
+                self.save()
 
     def note(self, text):
         """A plain line in the run record."""
