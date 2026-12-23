@@ -25,7 +25,7 @@ CLOSING = ('ada.checkpoint', 'horus.partial', 'ada.checkpoint')
 PRODUCERS = ('megistus.code', 'horus.flash', 'horus.wire')
 # Context that carries worker results travels by reference.
 BY_REFERENCE = ('fault', 'operand', 'finding', 'repair', 'counterexample', 'branch',
-                'branch_result', 'residuals')
+                'branch_result', 'residuals', 'suites', 'gate_failures', 'findings')
 
 
 class Hold(RuntimeError):
@@ -134,7 +134,7 @@ class Run:
                               saved={}, partial=None, complete=False,
                               spend=dict(calls=0, tokens=0), ledger=[],
                               retry={}, repairs={}, producers=[], current={}, reads={}, healed={},
-                              frozen={}, suites={})
+                              frozen={}, suites={}, findings={}, gate_failures=[])
             self.save()
         observer = module(root/'canary/scripts/canary.py')
         self.canonical = observer['canonical']
@@ -426,10 +426,14 @@ class Run:
     def invalidate(self, caller):
         """Drop every result computed from a replaced revision, except the suspended caller's."""
         with self.lock:
-            for key, reads in list(self.state['reads'].items()):
-                if key == caller or not self.outdated(reads):
-                    continue
+            stale = [key for key, reads in self.state['reads'].items()
+                     if key != caller and self.outdated(reads)]
+            # A job's settle receipt goes with any lane it covered. Its findings stay.
+            stale += [cut for cut in {key.split('/')[0] + '/CUT' for key in stale} if cut != caller]
+            for key in stale:
                 self.discard(key)
+            if stale and str(caller).endswith('/CUT'):
+                self.local.again = True
             self.save()
 
     def discard(self, key):
@@ -463,6 +467,21 @@ class Run:
         require(result.get('actor') and result['actor'] not in self.state['producers'],
                 'suite was not run by an independent runner')
 
+    def reported(self, result):
+        """A settle finding list, or an explicit statement that there is none."""
+        found = result.get('findings')
+        require(isinstance(found, list) and all(
+            isinstance(f, dict) and isinstance(f.get('id'), str)
+            and f.get('owner') in self.manifest['cards'] for f in found),
+            'settle needs a findings list')
+        require(found or result.get('no_material_defect') is True,
+                'no findings and no explicit "no material defect"')
+        require(not result.get('grant'), 'settle cannot grant a repair')
+        return found
+
+    def open_findings(self):
+        return sorted(k for k, v in self.state['findings'].items() if v['status'] == 'open')
+
     def accept(self, frame, result):
         op = frame['operator']
         require(result.get('current') is True, 'stale receipt')
@@ -494,7 +513,11 @@ class Run:
             witness = self.receipt(result['independent_witness'], frame, 'witness')
             require(self.state['producers'] and witness['actor'] not in self.state['producers'],
                     'examiner is not independent of the producer')
+        if op == 'reaper.inquire' and 'child' not in frame:
+            self.reported(result)
         if op == 'horus.deliver':
+            require(not self.open_findings(),
+                    'unanswered finding: ' + ', '.join(self.open_findings()))
             require(result.get('recipient_effect'), 'missing delivery effect')
             self.receipt(result['recipient_effect'], frame, 'effect')
         if op != 'horus.flash':
@@ -575,11 +598,23 @@ class Run:
             op = n['operator']
             with self.lock:
                 inputs = {p:outputs[p] if p in outputs else self.state['accepted'][p]
-                          for p in n['requires']}
+                          for p in n['requires']
+                          if n['scope'] != 'CUT' or p in outputs or p in self.state['accepted']}
             if op == 'horus.flash':
                 require(context.get('finding',{}).get('grant'), 'no grant')
             frame, result, review = self.perform(n, run, revision, context, inputs)
             action = review['decision']
+            if frame.get('gate') not in (None, 'hecate'):
+                failed = [k for k in self.guards['megistus'] if result.get(k) != 'PASS']
+                if failed:
+                    with self.lock:
+                        self.state['gate_failures'].append(dict(address=n['address'], gates=failed))
+            if op == 'reaper.inquire' and 'child' not in context:
+                # A finding stays open until a heal receipt closes it, whatever Ada decides.
+                for found in self.reported(result):
+                    with self.lock:
+                        self.state['findings'][found['id']] = dict(owner=found['owner'],
+                            status='open', record=self.put(n['address'] + '/' + found['id'], found))
             if action in self.book['branches']:
                 require('branch' not in context, 'recursive conditional branch')
                 code = self.book['branches'][action]
@@ -594,7 +629,18 @@ class Run:
                 context['branch_result'] = effects[sub['address']]
             elif action == 'heal':
                 require('caller' not in context and 'branch' not in context, 'settle in existing caller')
+                settling = op == 'reaper.inquire'
+                if settling:
+                    owned = [k for k in self.open_findings()
+                             if self.state['findings'][k]['owner'] == review.get('owner')]
+                    target = review.get('finding', owned[0] if len(owned) == 1 else None)
+                    require(target in owned, 'heal names no open finding of that owner')
                 ret = self.heal(frame, review)
+                if settling:
+                    with self.lock:
+                        self.state['findings'][target].update(status='healed',
+                                                              receipt=ret['evidence'])
+                        self.save()
                 # Only the owner's own lane adopts the repaired revision as its own.
                 if n['scope'] == 'card:' + review['owner']:
                     revision = ret['revision']
@@ -632,7 +678,7 @@ class Run:
                     with self.lock:
                         if result['actor'] not in self.state['producers']:
                             self.state['producers'].append(result['actor'])
-                if op == 'reaper.inquire':
+                if op == 'reaper.inquire' and 'child' in context:
                     require(all(result.get(k) for k in self.guards['flash']) and
                             result['owner']==context['child']['owner'] and
                             result['original_revision']==revision, 'missing finding or grant')
@@ -707,7 +753,12 @@ class Run:
 
     def blocked(self, lanes, job, scope, waiting):
         """Name what keeps this lane from ever starting while other lanes stay held."""
+        if scope == 'CUT':
+            return None
         held = set(self.state['deferred']) | waiting
+        operators = {n['operator'] for n in lanes[job][scope]}
+        if 'horus.deliver' in operators and self.open_findings():
+            return 'unanswered finding'
         jobs = list(lanes)
         for name in jobs[:jobs.index(job)]:
             if name + '/admission' in held:
@@ -727,8 +778,8 @@ class Run:
         elif kind == 'edge':
             cards = [e[end] for e in self.manifest['crossings'] if e['id'] == name
                      for end in ('from', 'to')]
-        elif kind == 'GRAPH' or any(n['operator'] in (
-                'examiner.independent', 'horus.reduce', 'horus.deliver') for n in lanes[job][scope]):
+        elif kind == 'GRAPH' or operators & {
+                'examiner.independent', 'horus.reduce', 'horus.deliver'}:
             return next(iter(sorted(held)), None)
         for key in held:
             if key.partition('/')[2] in ['card:' + c for c in cards]:
@@ -738,6 +789,7 @@ class Run:
     def work(self, key, nodes, run, revision, context):
         self.local.lane, self.local.address = key, nodes[0]['address']
         job, _, scope = key.partition('/')
+        self.local.again = False
         with self.lock:
             self.local.reads = self.reading(job, scope, nodes)
             self.state['reads'][key] = dict(self.local.reads)
@@ -756,7 +808,7 @@ class Run:
             self.defer(key, self.local.address, str(error), isinstance(error, Uncertain))
         else:
             with self.lock:
-                if self.outdated(self.local.reads):
+                if self.local.again or self.outdated(self.local.reads):
                     self.discard(key)
                 else:
                     self.state['accepted'].update(results)
@@ -764,7 +816,7 @@ class Run:
         finally:
             self.local.lane, self.local.reads = None, None
 
-    def context(self, lanes, job, scope):
+    def context(self, lanes, job, scope, waiting):
         prior = self.execution['after'][job]
         admitted = [p for p in self.state['accepted'] if p.split('/')[0] in prior]
         kind, _, name = scope.partition(':')
@@ -787,9 +839,21 @@ class Run:
             if kind not in ('card', 'edge') or card in self.upstream([name]) | {name} or (
                     kind == 'edge' and card in self.reading(job, scope, lanes[job][scope])):
                 inputs[reference['address']] = reference
-        return dict(predecessors={j: self.put(j + '/admission', a)
-                                  for j, a in self.state['jobs'].items()},
-                    admitted_inputs=inputs)
+        context = dict(predecessors={j: self.put(j + '/admission', a)
+                                     for j, a in self.state['jobs'].items()},
+                       admitted_inputs=inputs)
+        if scope == 'CUT':
+            # The whole job, accepted and held alike, by reference.
+            context.update(
+                cut=self.bundle(k for k in self.state['accepted'] if k.startswith(job + '/')),
+                residuals=sorted(k for k in set(self.state['deferred']) | waiting
+                                 if k.startswith(job + '/')),
+                suites=dict(self.state['suites']),
+                gate_failures=list(self.state['gate_failures']),
+                findings=copy.deepcopy(self.state['findings']))
+        if any(n['operator'] == 'horus.deliver' for n in lanes[job][scope]):
+            context['findings'] = copy.deepcopy(self.state['findings'])
+        return context
 
     def admit(self, lanes, job, run, revision, waiting):
         results = self.bundle(k for k in self.state['accepted'] if k.startswith(job+'/'))
@@ -833,13 +897,19 @@ class Run:
                                 grew = True
                     for scope, nodes in lanes[job].items():
                         key = job + '/' + scope
-                        if (key not in waiting and key not in self.state['deferred']
-                                and not self.done(nodes)
-                                and set(nodes[0]['requires']) <= self.state['accepted'].keys()):
+                        if key in waiting or key in self.state['deferred'] or self.done(nodes):
+                            continue
+                        if scope == 'CUT':
+                            # Settle starts once every lane it waits on is terminal.
+                            needed = {a.rsplit('/', 1)[0] for a in nodes[0]['requires']}
+                            if all(k in waiting or k in self.state['deferred']
+                                   or self.done(lanes[job][k.split('/')[1]]) for k in needed):
+                                ready.append((key, scope, nodes))
+                        elif set(nodes[0]['requires']) <= self.state['accepted'].keys():
                             ready.append((key, scope, nodes))
                     if ready:
                         futures = [pool.submit(self.work, key, nodes, run, rev,
-                                               self.context(lanes, job, scope))
+                                               self.context(lanes, job, scope, waiting))
                                    for key, scope, nodes in ready]
                         for future in futures:
                             future.result()
@@ -873,6 +943,8 @@ class Run:
         residuals = [dict(lane=k, state='deferred', address=v['address'], reason=v['reason'])
                      for k, v in sorted(self.state['deferred'].items())]
         residuals += [dict(lane=k, state='waiting') for k in sorted(waiting)]
+        residuals += [dict(finding=k, state='unanswered', owner=self.state['findings'][k]['owner'],
+                           reason='unanswered finding: ' + k) for k in self.open_findings()]
         package = dict(accepted=self.bundle(self.state['accepted']), residuals=residuals)
         self.state['partial'] = dict(residuals=residuals,
                                      accepted=sorted(self.state['accepted']), shipped=None)
@@ -894,4 +966,4 @@ class Run:
                 self.local.closing = False
             self.save()
         reasons = sorted({r['reason'] for r in residuals if 'reason' in r})
-        raise Hold(f"partial: {len(residuals)} lanes held or waiting; " + '; '.join(reasons))
+        raise Hold(f"partial: {len(residuals)} residuals; " + '; '.join(reasons))

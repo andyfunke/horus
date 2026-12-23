@@ -53,8 +53,10 @@ class Routes(unittest.TestCase):
             r.update(reader='b',receipt='fixture')
         if op=='canary.settle':
             r.update(matrix='fixture',clear=True)
-        if op=='reaper.inquire':
+        if op=='reaper.inquire' and 'child' in f:
             r.update(owner='a',finding='gap',grant='fixture',original_revision='v1')
+        elif op=='reaper.inquire':
+            r.update(findings=[],no_material_defect=True)
         if op=='horus.flash':
             r.update(revision='v2')
         if op=='horus.reopen':

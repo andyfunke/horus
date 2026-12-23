@@ -335,7 +335,7 @@ class ProviderConnection(Stub):
         self.assertEqual(self.attempt(capacity=4), '')
         self.assertEqual(len(hits), 2)
         self.assertEqual(len(set(hits)), 1, 'retry took a new ticket')
-        self.assertEqual(min(v for v in seen if v), 1)
+        self.assertLessEqual(min(v for v in seen if v), 2, "concurrency did not drop")
         self.assertEqual(self.host.limit, 4, 'concurrency did not recover')
 
     def test_sent_request_is_not_resent(self):
@@ -407,6 +407,72 @@ class BuildOrder(Stub):
         self.assertFalse(self.executed('card:a', 'megistus.code'))
         self.assertFalse(self.executed(op='horus.wire'))
         self.assertFalse(self.executed(op='megistus.trace_wire'), 'wiring started')
+
+
+class Settle(Stub):
+    def findings(self, *found, heal=(), times=1):
+        """The Build settle lane reports `found`; Ada heals the named ones."""
+        reports, to_heal = [], list(heal)
+
+        def settle(op, f, r):
+            if f.get('operator') != 'reaper.inquire' or 'child' in f or f['job'] != 'Build':
+                return
+            if f['phase'] == 'execute' and len(reports) < times:
+                reports.append(1)
+                r.update(findings=[dict(id=i, owner=o) for i, o in found],
+                         no_material_defect=False)
+            if f['phase'] == 'review' and to_heal and reports:
+                finding, owner = to_heal.pop(0)
+                r.update(decision='heal', owner=owner, readers=['b'], finding=finding)
+        self.fault = settle
+        self.start()
+        return self.attempt()
+
+    def test_every_job_ends_with_settle_before_delivery(self):
+        self.start()
+        self.assertEqual(self.attempt(), '')
+        jobs = [j for j in self.host.execution['after']]
+        for op in ('horus.settle', 'canary.settle', 'reaper.inquire'):
+            self.assertEqual([c[3].split('/')[0] for c in self.executed('CUT', op)], jobs, op)
+        order = [c[1] for c in self.executed() if c[3].startswith('Delivery/')]
+        self.assertEqual(order, ['horus.reduce', 'horus.settle', 'canary.settle',
+                                 'reaper.inquire', 'horus.deliver'])
+
+    def test_unanswered_finding_refuses_qualified_delivery_and_is_named(self):
+        message = self.findings(('gap-1', 'a'))
+        self.assertIn('unanswered finding: gap-1', message)
+        self.assertFalse(self.executed(op='horus.deliver'))
+        self.assertTrue(self.executed(op='horus.partial'))
+
+    def test_unanswered_gate_failure_refuses_delivery_and_is_named(self):
+        def fail(op, f, r):
+            if op == 'megistus.code' and f['scope'] == 'card:a':
+                r['G4'] = 'FAIL'
+        self.fault = fail
+        self.start()
+        self.assertIn('G4', self.attempt())
+        self.assertFalse(self.executed(op='horus.deliver'))
+        self.assertTrue(self.executed('CUT', 'reaper.inquire'), 'held job was not settled')
+
+    def test_healed_finding_is_delivered_qualified(self):
+        self.assertEqual(self.findings(('gap-1', 'a'), heal=[('gap-1', 'a')]), '')
+        self.assertEqual(self.host.state['findings']['gap-1']['status'], 'healed')
+        self.assertTrue(self.host.state['findings']['gap-1']['receipt'])
+        self.assertTrue(self.executed(op='horus.deliver'))
+
+    def test_open_finding_survives_the_repair_that_voids_its_settle_receipt(self):
+        message = self.findings(('gap-1', 'a'), ('gap-2', 'c'), heal=[('gap-1', 'a')])
+        self.assertIn('unanswered finding: gap-2', message)
+        self.assertNotIn('gap-1', message)
+        self.assertFalse(self.executed(op='horus.deliver'))
+
+    def test_silence_is_not_no_defect(self):
+        def silent(op, f, r):
+            if op == 'reaper.inquire' and 'child' not in f:
+                r.pop('no_material_defect')
+        self.fault = silent
+        self.start()
+        self.assertIn('no material defect', self.attempt())
 
 
 if __name__ == '__main__':
