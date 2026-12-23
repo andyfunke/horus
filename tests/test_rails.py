@@ -173,7 +173,7 @@ class RetryCheck(Stub):
         self.fault = held
         self.start(auditor=lambda packet: asked.append(packet) or {})
         self.assertIn('partial', self.attempt())
-        self.assertEqual(len(asked), 1)
+        self.assertEqual(len(asked), 2, 'an empty reply gets one fresh worker')
         [mail] = self.host.state['mail']
         self.assertTrue(mail['to'])
         self.assertIn('card:b', mail['subject'])
@@ -184,7 +184,7 @@ class RetryCheck(Stub):
                    auditor=lambda packet: asked.append(packet) or {})
         with self.assertRaisesRegex(Hold, 'partial'):
             self.host.resume()
-        self.assertEqual(len(asked), 1, 'asked again about unchanged evidence')
+        self.assertEqual(len(asked), 2, 'asked again about unchanged evidence')
 
     def test_gate_repair_asks_the_ruling_too(self):
         def held(op, f, r):
