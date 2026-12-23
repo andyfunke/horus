@@ -1020,7 +1020,7 @@ class Run(_ISIS['IsisHost']):
             frame['no_enumeration'] = NO_ENUMERATION
         if node['operator'] == BORN:
             tests, witness = self.born_files(node['scope'])
-            frame['born'] = dict(tests=tests, witness=witness)
+            frame['born'] = dict(tests=tests, witness=witness, scope=node['scope'], mode='new')
         if node['operator'] == 'horus.run_suite':
             tested = self.tested(node['scope'])
             self.born_gate('ROOT' if tested == 'ROOT' else 'card:' + tested)
@@ -1249,10 +1249,15 @@ class Run(_ISIS['IsisHost']):
 
     def born_check(self, scope, reply):
         """-> (invalid, rejected) for a report value. Nothing is run; hashes are compared."""
-        row = self.record(reply) if self.record and isinstance(reply, str) else None
+        require(isinstance(reply, str) and self.record,
+                'horus.born returned no report for ' + scope + ': the bound runner must run the '
+                "frame's script (born.py) on the frame's tests and witness files and reply with "
+                'the report as a stored record in value')
+        row = self.record(reply)
         require(isinstance(row, dict) and isinstance(row.get('bytes'), bytes)
                 and hashlib.sha256(row['bytes']).hexdigest() == row.get('sha256'),
-                'unresolved born report')
+                'horus.born reply ' + repr(reply)[:60] + ' for ' + scope + ' is not a stored '
+                'record of the born report; run born.py and store its report file')
         reference, path = self.keys['script']('born.py', self.scripts)
         tests, witness = self.born_files(scope)
         found = module(path)['check'](tests, witness, json.loads(row['bytes']))
