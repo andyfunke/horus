@@ -179,6 +179,12 @@ class IsisHost:
                           + hashlib.sha256(item.read_bytes()).hexdigest().encode() + b'\n')
         return digest.hexdigest()
 
+    def has_changes(self, ctx):
+        """True when the scratch tree differs from the chain tip (a station may carry text already in place)."""
+        work = Path(ctx.scratch)
+        git(work, 'add', '-A')
+        return bool(git(work, 'status', '--porcelain').strip())
+
     def commit_station(self, ctx, scope):
         """Commit the scratch tree as the next station of `isis/<patchkey>`, parent chained to the last one.
         `scope` None commits a whole-branch judge fix. Returns the new commit. The label `isis/unjudged`
