@@ -160,7 +160,8 @@ class RetryCheck(Stub):
         self.fault = heal
         self.contested = {('megistus.code', 'card:a')}
         self.start()
-        self.host.audit_ruling(dict(epoch='a', repair_allowed=False, open=['State']))
+        self.host.audit_ruling(dict(epoch='a', repair_allowed=False, open=['State'],
+                                    hold=dict(lifts='a newer ruling')))
         self.assertIn('no repair: State', self.attempt())
         self.assertEqual(self.host.state['repairs'], {})
 
@@ -192,9 +193,23 @@ class RetryCheck(Stub):
         self.fault = held
         self.start()
         self.host.audit_ruling(dict(subject='Testgen/card:b', repair_allowed=False,
-                                    open=['Class']))
+                                    open=['Class'], hold=dict(lifts='a newer ruling')))
         self.assertIn('no repair: Class', self.attempt())
         self.assertFalse(self.executed(op='megistus.gate_repair'))
+
+    def test_a_ruling_on_no_live_stop_holds_nothing_and_a_hold_must_lift(self):
+        self.start()
+        self.host.audit_ruling(dict(epoch=None, repair_allowed=False, open=['State'], hold=None))
+        self.host.may_repair('a')
+        with self.assertRaisesRegex(Hold, 'nothing that lifts it'):
+            self.host.audit_ruling(dict(subject='Build/card:a', repair_allowed=False,
+                                        hold=dict(lifts=None)))
+        self.host.audit_ruling(dict(subject='Build/card:a', repair_allowed=False, open=['Class'],
+                                    hold=dict(lifts='a newer ruling')))
+        with self.assertRaisesRegex(Hold, 'no repair'):
+            self.host.may_repair('a')
+        self.host.state['frozen']['a'] = 'corrected'
+        self.host.may_repair('a')
 
     def test_fourth_repair_of_one_feature_is_refused(self):
         heals = []

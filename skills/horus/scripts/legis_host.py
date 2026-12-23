@@ -514,6 +514,9 @@ class Run:
                 self.parallel = True      # both went on producing side by side
             state['last'] = time.monotonic()
             state['tool'] = (state['tool'] or state['last']) if kind == 'tool' else None
+            row = self.state['active'].get(request.get('ticket'))
+            if row is not None:
+                row['beat'] = time.time()           # on the ticket, so a silent worker shows
 
         def run():
             try:
@@ -1033,16 +1036,18 @@ class Run:
     def audit_ruling(self, record):
         """Carry one ruling out: who gets it, what it bars, what it reopens. It covers the lane
         it ruled on and every lane stopped for the same cause."""
+        hold = record.get('hold')
+        require(not hold or hold.get('lifts'), 'ruling refused: its hold names nothing that lifts it')
         with self.lock:
             lanes = [record.get('subject') or record.get('epoch') or ''] + list(
                 record.get('also') or [])
             kept = {k: record.get(k) for k in (
                 'repair_allowed', 'open', 'next_action', 'recipient', 'missing', 'quoted',
-                'refused', 'dependent_claims_to_reopen')}
+                'refused', 'dependent_claims_to_reopen', 'hold', 'live')}
             for lane in lanes:
                 name = lane.rpartition(':')[2]
                 self.state.setdefault('rulings', {})[lane] = dict(
-                    kept, current=self.revision(name))
+                    kept, current=self.revision(name), marks=self.marks(name))
             if record.get('recipient'):
                 self.state.setdefault('mail', []).append(dict(
                     to=record['recipient'], subject=lanes[0], also=lanes[1:],
@@ -1062,6 +1067,7 @@ class Run:
         with self.lock:
             ruling = self.state['rulings'][lane]
             ruling.update(repair_allowed=bool(repair), open=[] if repair else ruling['open'],
+                          hold=None if repair else ruling.get('hold'), live=False,
                           current=self.revision(lane.rpartition(':')[2]), decided=str(why))
             self.note(f"owner: {lane}: repair {'allowed' if repair else 'refused'}: {why}")
             self.save()
@@ -1069,11 +1075,22 @@ class Run:
             folder = self.directory/'audits'
             folder.mkdir(exist_ok=True)
             (folder/f"{len(list(folder.glob('*.json'))) + 1:03d}-owner.json").write_text(
-                json.dumps(dict(subject=lane, repair_allowed=bool(repair), decided=str(why))))
+                json.dumps(dict(subject=lane, repair_allowed=bool(repair), decided=str(why),
+                                hold=ruling.get('hold'))))
+
+    def marks(self, card):
+        """What the owner of a stop can change to move it: the slice and the frozen tests."""
+        return [(self.state.get('slices') or {}).get(card), (self.state.get('frozen') or {}).get(card)]
 
     def may_repair(self, card):
-        """Every repair path asks here first."""
-        rulings = self.state.get('rulings')
+        """Every repair path asks here first. An edited specification or a corrected test is the
+        ruled action done, and lifts the hold."""
+        rulings = self.state.get('rulings') or {}
+        for lane, ruling in list(rulings.items()):
+            marks = ruling.get('marks')
+            if marks and marks != self.marks(lane.rpartition(':')[2]):
+                del rulings[lane]
+                self.note(f'ariadne: hold on {lane} lifted: its specification or tests changed')
         if rulings:
             why = self.auditor_script()['barred'](rulings, card, self.revision(card))
             require(not why, why)
@@ -1119,89 +1136,6 @@ class Run:
             self.state['audited'][name] = dict(evidence=evidence, open=bool(record['open']))
             self.audit_ruling(record)
 
-    def await_frozen(self, owner):
-        """A repair runs the owner's frozen tests. Wait while the owner's lane can still make them."""
-        lanes = {f'{job}/card:{owner}' for job in self.execution['follows'].values()}
-        mine = getattr(self.local, 'lane', None)
-        with self.lock:
-            self.awaiting.add(mine)
-        try:
-            while True:
-                with self.lock:
-                    if owner in self.state['frozen']:
-                        return
-                    # Running, and not itself waiting here: two lanes never wait on each other.
-                    require(any(k in self.claimed and k not in self.state['deferred']
-                                and k not in self.awaiting for k in lanes),
-                            'owner cannot freeze its tests: ' + owner)
-                time.sleep(0.05)
-        finally:
-            with self.lock:
-                self.awaiting.discard(mine)
-
-    def audit_ruling(self, record):
-        """Keep Ariadne's ruling on a card, or on the whole run when it names none. While a
-        decisive field is open no repair of that subject is authorized."""
-        with self.lock:
-            self.state.setdefault('audits', {})[record.get('epoch') or ''] = dict(
-                allowed=record.get('repair_allowed') is True, open=record.get('open', []),
-                next_action=record.get('next_action'), lane=record.get('subject'))
-            if record.get('recipient'):
-                self.state.setdefault('mail', []).append(dict(
-                    to=record['recipient'], subject=record.get('subject'),
-                    action=record['next_action'], missing=record.get('missing', []),
-                    quoted=record.get('quoted'), also=record.get('also', [])))
-                self.note(f"ariadne: {record.get('subject')} to {record['recipient']}: "
-                          f"{record['next_action']}")
-            self.save()
-
-    def audit_stalls(self):
-        """Call Ariadne for each distinct stall: lanes held with nothing left to release them,
-        which includes a red the spot heals did not clear. Lanes held at the same operator for
-        the same kind of reason are one stall, and unchanged evidence is not asked about again."""
-        path = self.scripts/'audit.py'
-        if not path.exists() or not self.state['deferred']:
-            return
-        operators = {n['address']: n['operator'] for n in self.execution['nodes']}
-        stalls = {}
-        for lane, held in sorted(self.state['deferred'].items()):
-            kind = (lane.partition('/')[0], operators.get(held.get('address'), ''),
-                    str(held.get('reason')).partition(':')[0])
-            stalls.setdefault(' | '.join(kind), []).append(lane)
-        audit = module(path)
-        try:
-            hashing = self.keys['supergit']()
-        except LookupError:
-            hashing = None
-        for name, lanes in stalls.items():
-            evidence = hashlib.sha256(json.dumps([[
-                lane, self.state['deferred'][lane].get('address'),
-                self.state['deferred'][lane].get('reason'),
-                sorted(a for a in self.state['accepted'] if a.startswith(lane + '/')),
-                sorted({json.dumps([f['address'], f.get('gates'), f.get('edited')])
-                        for f in self.state['gate_failures']
-                        if f['address'].startswith(lane + '/')}),
-                [r for r in (self.state.get('audit_report') or {}).get('rows', [])
-                 if lane.endswith(':' + r['feature'])]] for lane in lanes],
-                sort_keys=True, default=str).encode()).hexdigest()
-            last = self.state.setdefault('audited', {}).get(name)
-            if last and last['evidence'] == evidence:
-                continue
-            record = audit['audit'](dict(
-                state=json.loads(json.dumps(self.state, default=str)), manifest=self.manifest,
-                report=self.state.get('audit_report'), previous=None, subject=lanes[0], beats={},
-                now=time.time(), budget=30, returned=[], unconsumed=[], env=None, spec=None,
-                doctrine=str(self.auditing) if self.auditing.exists() else None, asked=None,
-                reply=None, canaries=None, changed=None, modules=None, gate_notes={},
-                registry=audit['registry'](self.directory),
-                asked_before=bool(last and last['open'])), self.auditor, hashing)
-            if record is None:
-                continue
-            record['also'] = lanes[1:]
-            audit['publish'](record, self.directory)
-            self.state['audited'][name] = dict(evidence=evidence, open=bool(record['open']))
-            self.audit_ruling(record)
-
     def heal(self, parent, request):
         self.await_frozen(request['owner'])
         with self.lock:
@@ -1214,7 +1148,9 @@ class Run:
         # Every repair starts from, and updates, the owner's current revision.
         owner, original = request['owner'], self.revision(request['owner'])
         child = dict(run=uuid4().hex, caller=caller, owner=owner,
-                     original_revision=original, readers=request['readers'])
+                     original_revision=original, readers=request['readers'],
+                     ruled=[lane for lane, r in (self.state.get('rulings') or {}).items()
+                            if lane.rpartition(':')[2] == owner])
         program = self.compile(dict(self.manifest, healing=child))
         with self.lock:
             self.state['children'][child['run']] = child
