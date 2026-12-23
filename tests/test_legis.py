@@ -66,7 +66,7 @@ class Routes(unittest.TestCase):
                      cases=[dict(id='c',result='failed' if f['blank'] else 'passed')])
         if op=='ada.rejoin':
             r.update(caller_ticket=f['caller']['ticket'],healing_run=f['run'])
-        if f['phase']=='execute' and f['address'] in ('Build/card:b/09','Build/ROOT/04'):
+        if f['phase']=='execute' and f['address'] in ('Build/card:b/05','Build/ROOT/04'):
             r['counterexample']='contested'  # a disputed result is one Ada is asked about
         if self.mode:
             self.mode(op,f,r)
@@ -81,7 +81,8 @@ class Routes(unittest.TestCase):
         self.host.run(capacity=2)
         self.assertTrue(self.host.canary.matrix())
         self.assertTrue(self.host.complete)
-        self.assertIn(('triple-hecate','hecate.expand','execute'),self.calls)
+        # Healing is not reached in this run, so neither Patron is called anywhere.
+        self.assertFalse([c for c in self.calls if c[0] in ('triple-hecate','jacquard')])
         self.assertIn(('trismegistus','megistus.up','execute'),self.calls)
         self.assertIn(('independent examiner','examiner.independent','execute'),self.calls)
         self.assertIn(('lovelace','ada.checkpoint','review'),self.calls)
@@ -99,7 +100,7 @@ class Routes(unittest.TestCase):
     def test_healing(self):
         calls=[]
         def repair(op,f,r):
-            if f['phase']=='review' and f['address']=='Build/card:b/09':
+            if f['phase']=='review' and f['address']=='Build/card:b/05':
                 calls.append((f['revision'],f.get('producers',{}).get('a')))
                 if len(calls)==1:
                     r.update(decision='heal',owner='a',readers=['b'])
@@ -120,7 +121,7 @@ class Routes(unittest.TestCase):
 
     def test_rejected_rejoin(self):
         def swap(op,f,r):
-            if f['phase']=='review' and f['address']=='Build/card:b/09':
+            if f['phase']=='review' and f['address']=='Build/card:b/05':
                 r.update(decision='heal',owner='a',readers=['b'])
             if op=='ada.rejoin':
                 r['caller_ticket']='other'
