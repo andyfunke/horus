@@ -718,6 +718,8 @@ class Run:
             script = 'report.py'
         if self.code_first and node['operator'] in MECHANICAL:
             frame['mechanical'] = True
+        if central and (self.directory/'audits').is_dir():
+            frame['rulings'] = str(self.directory/'audits')     # report.py --rulings
         if script:
             # By key, from the pinned Legis copy; a changed file is refused here.
             reference, path = self.keys['script'](script, self.scripts)
@@ -788,11 +790,8 @@ class Run:
         judged = self.judged(frame) if node.get('gate') else None
         result = self.invoke(node['recipient'], node['operator'], frame, 'execute')
         if node.get('gate'):
-            after = self.judged(frame)
-            if judged is not None:
-                self.judged_bytes(node['address'], judged, after)
             result = dict(result, edited=bool(result.get('edited') or result.get('changed'))
-                          or after != judged)
+                          or self.judged(frame) != judged)
         require(result.get('output') == node['output'] and 'value' in result, 'wrong output')
         del frame['read_instruction']
         require(len(observed)==1, 'recipient skipped instruction')
@@ -826,14 +825,6 @@ class Run:
             self.state['gate_edit_check'] = 'off: the host gave no snapshot'
             return None
         return self.snapshot({k: v for k, v in frame.items() if not callable(v)})
-
-    def judged_bytes(self, address, before, after):
-        """Keep both digests around every gate, so an edit is a fact and not an account."""
-        def mark(value):
-            return hashlib.sha256(json.dumps(value, sort_keys=True, default=str).encode()).hexdigest()
-        with self.lock:
-            self.state.setdefault('gate_hashes', {}).setdefault(address, []).append(
-                dict(before=mark(before), after=mark(after)))
 
     def failed(self, frame, result):
         """Judgments not passed. A carried one the fresh gate calls unaffected stays passed."""
@@ -1035,6 +1026,119 @@ class Run:
             with self.lock:
                 self.awaiting.discard(mine)
 
+    def auditor_script(self):
+        path = self.scripts/'audit.py'
+        return module(path) if path.exists() else None
+
+    def audit_ruling(self, record):
+        """Carry one ruling out: who gets it, what it bars, what it reopens. It covers the lane
+        it ruled on and every lane stopped for the same cause."""
+        with self.lock:
+            lanes = [record.get('subject') or record.get('epoch') or ''] + list(
+                record.get('also') or [])
+            kept = {k: record.get(k) for k in (
+                'repair_allowed', 'open', 'next_action', 'recipient', 'missing', 'quoted',
+                'refused', 'dependent_claims_to_reopen')}
+            for lane in lanes:
+                name = lane.rpartition(':')[2]
+                self.state.setdefault('rulings', {})[lane] = dict(
+                    kept, current=self.revision(name))
+            if record.get('recipient'):
+                self.state.setdefault('mail', []).append(dict(
+                    to=record['recipient'], subject=lanes[0], also=lanes[1:],
+                    action=record['next_action'], missing=record.get('missing', []),
+                    quoted=record.get('quoted'), refused=record.get('refused', []),
+                    reopen=record.get('dependent_claims_to_reopen', [])))
+                self.note(f"ariadne: {lanes[0]} to {record['recipient']}: {record['next_action']}")
+            if record.get('repair_allowed') is True:
+                for lane in {a.rsplit('/', 1)[0]
+                             for a in record.get('dependent_claims_to_reopen') or []}:
+                    self.discard(lane)
+            self.save()
+
+    def decide(self, lane, repair, why):
+        """The owner's answer to a ruling that is still open."""
+        audit = self.auditor_script()
+        with self.lock:
+            ruling = self.state['rulings'][lane]
+            ruling.update(repair_allowed=bool(repair), open=[] if repair else ruling['open'],
+                          current=self.revision(lane.rpartition(':')[2]), decided=str(why))
+            self.note(f"owner: {lane}: repair {'allowed' if repair else 'refused'}: {why}")
+            self.save()
+        if audit:
+            folder = self.directory/'audits'
+            folder.mkdir(exist_ok=True)
+            (folder/f"{len(list(folder.glob('*.json'))) + 1:03d}-owner.json").write_text(
+                json.dumps(dict(subject=lane, repair_allowed=bool(repair), decided=str(why))))
+
+    def may_repair(self, card):
+        """Every repair path asks here first."""
+        rulings = self.state.get('rulings')
+        if rulings:
+            why = self.auditor_script()['barred'](rulings, card, self.revision(card))
+            require(not why, why)
+
+    def audit_stalls(self):
+        """Call Ariadne once for each distinct stall, which includes a red the spot heals did not
+        clear and an edited gate. Unchanged evidence is not asked about again."""
+        audit = self.auditor_script()
+        if not audit:
+            return
+        operators = {n['address']: n['operator'] for n in self.execution['nodes']}
+        try:
+            hashing = self.keys['supergit']()
+        except LookupError:
+            hashing = None
+        for name, lanes in audit['stalls'](self.state, operators).items():
+            evidence = hashlib.sha256(json.dumps([[
+                lane, self.state['deferred'].get(lane, {}).get('address'),
+                self.state['deferred'].get(lane, {}).get('reason'),
+                sorted(a for a in self.state['accepted'] if a.startswith(lane + '/')),
+                sorted({json.dumps([f['address'], f.get('gates'), f.get('edited')])
+                        for f in self.state['gate_failures']
+                        if f['address'].startswith(lane + '/')}),
+                [r for r in (self.state.get('audit_report') or {}).get('rows', [])
+                 if lane.endswith(':' + r['feature'])]] for lane in lanes],
+                sort_keys=True, default=str).encode()).hexdigest()
+            last = self.state.setdefault('audited', {}).get(name)
+            if last and last['evidence'] == evidence:
+                continue
+            record = audit['audit'](dict(
+                state=json.loads(json.dumps(self.state, default=str)), manifest=self.manifest,
+                report=self.state.get('audit_report'), previous=None, subject=lanes[0],
+                also=lanes[1:], beats={}, now=time.time(), budget=30, returned=[],
+                unconsumed=[], env=None, spec=None,
+                nodes=audit['read_nodes'](self.directory, self.state),
+                doctrine=str(self.auditing) if self.auditing.exists() else None, asked=None,
+                reply=None, canaries=None, changed=None, modules=None, gate_notes={},
+                registry=audit['registry'](self.directory),
+                asked_before=bool(last and last['open'])), self.auditor, hashing)
+            if record is None:
+                continue
+            audit['publish'](record, self.directory)
+            self.state['audited'][name] = dict(evidence=evidence, open=bool(record['open']))
+            self.audit_ruling(record)
+
+    def await_frozen(self, owner):
+        """A repair runs the owner's frozen tests. Wait while the owner's lane can still make them."""
+        lanes = {f'{job}/card:{owner}' for job in self.execution['follows'].values()}
+        mine = getattr(self.local, 'lane', None)
+        with self.lock:
+            self.awaiting.add(mine)
+        try:
+            while True:
+                with self.lock:
+                    if owner in self.state['frozen']:
+                        return
+                    # Running, and not itself waiting here: two lanes never wait on each other.
+                    require(any(k in self.claimed and k not in self.state['deferred']
+                                and k not in self.awaiting for k in lanes),
+                            'owner cannot freeze its tests: ' + owner)
+                time.sleep(0.05)
+        finally:
+            with self.lock:
+                self.awaiting.discard(mine)
+
     def audit_ruling(self, record):
         """Keep Ariadne's ruling on a card, or on the whole run when it names none. While a
         decisive field is open no repair of that subject is authorized."""
@@ -1101,10 +1205,7 @@ class Run:
     def heal(self, parent, request):
         self.await_frozen(request['owner'])
         with self.lock:
-            for subject in ('', request['owner']):
-                ruled = self.state.get('audits', {}).get(subject)
-                require(not ruled or ruled['allowed'], 'Ariadne left this open, no repair: '
-                        + ', '.join((ruled or {}).get('open') or ['the next action is not a repair']))
+            self.may_repair(request['owner'])
             done = self.state['repairs'].get(request['owner'], 0)
             require(done < self.settings['repair_limit'],
                     'repair limit reached: ' + str(request['owner']))
@@ -1223,6 +1324,7 @@ class Run:
                 record['rounds'] += not again_only
                 self.save()
             if wanted:
+                self.may_repair(self.tested(node['scope']))
                 # A voided verdict (the judge edited) needs no repair, only an honest gate.
                 why = dict(judgments=wanted, notes=state['notes'], judge=state['judge'])
                 made, reply, _ = self.perform(fix, run, revision, dict(context, gate_failure=why), inputs)
@@ -1552,9 +1654,7 @@ class Run:
                     self.discard(key)
                 else:
                     self.state['accepted'].update(results)
-                    audits = self.state.get('audits', {})
-                    for subject in [k for k, v in audits.items() if v.get('lane') == key]:
-                        del audits[subject]                # the stall it ruled on is over
+                    self.state.get('rulings', {}).pop(key, None)    # that stall is over
                 self.save()
         finally:
             self.local.lane, self.local.reads = None, None
@@ -1734,7 +1834,7 @@ class Run:
                 if not progressed:
                     break
         require(not self.state['active'],'outstanding work')
-        if self.state['deferred']:
+        if self.state['deferred'] or any(f['edited'] for f in self.state['gate_failures']):
             try:
                 self.audit_stalls()
             except Exception as error:          # an audit never changes what the run does

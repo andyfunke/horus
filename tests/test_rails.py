@@ -185,6 +185,17 @@ class RetryCheck(Stub):
             self.host.resume()
         self.assertEqual(len(asked), 1, 'asked again about unchanged evidence')
 
+    def test_gate_repair_asks_the_ruling_too(self):
+        def held(op, f, r):
+            if f.get('gate') and f['scope'] == 'card:b' and op != 'megistus.gate_repair':
+                r['G2'] = 'MISSING_EVIDENCE'
+        self.fault = held
+        self.start()
+        self.host.audit_ruling(dict(subject='Testgen/card:b', repair_allowed=False,
+                                    open=['Class']))
+        self.assertIn('no repair: Class', self.attempt())
+        self.assertFalse(self.executed(op='megistus.gate_repair'))
+
     def test_fourth_repair_of_one_feature_is_refused(self):
         heals = []
 
