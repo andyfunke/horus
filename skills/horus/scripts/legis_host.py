@@ -226,6 +226,7 @@ class Run:
         self.calls_in_flight = []     # stall clocks, to tell a queued worker from a silent one
         self.parallel = False         # two workers have been seen producing at once
         self.claimed = set()          # lanes a thread has taken, so none runs twice
+        self.awaiting = set()         # lanes waiting for an owner's tests before a repair
         self.alone, self.probe_after = False, 0   # dropped to one mid-run; when to try two again
         self.slots = threading.Condition()
         self.lock = threading.RLock()
@@ -994,7 +995,28 @@ class Run:
             tried.append(digest)
             self.save()
 
+    def await_frozen(self, owner):
+        """A repair runs the owner's frozen tests. Wait while the owner's lane can still make them."""
+        lanes = {f'{job}/card:{owner}' for job in self.execution['follows'].values()}
+        mine = getattr(self.local, 'lane', None)
+        with self.lock:
+            self.awaiting.add(mine)
+        try:
+            while True:
+                with self.lock:
+                    if owner in self.state['frozen']:
+                        return
+                    # Running, and not itself waiting here: two lanes never wait on each other.
+                    require(any(k in self.claimed and k not in self.state['deferred']
+                                and k not in self.awaiting for k in lanes),
+                            'owner cannot freeze its tests: ' + owner)
+                time.sleep(0.05)
+        finally:
+            with self.lock:
+                self.awaiting.discard(mine)
+
     def heal(self, parent, request):
+        self.await_frozen(request['owner'])
         with self.lock:
             done = self.state['repairs'].get(request['owner'], 0)
             require(done < self.settings['repair_limit'],
