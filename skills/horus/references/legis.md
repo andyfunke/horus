@@ -41,6 +41,8 @@ Run(patrons_dir, manifest, session_dir, act, record=..., tools=..., binding=...,
 
 **Frames.** Payloads arrive as {address, sha256} references: frame['read_reference'](reference) opens one.
 
+**No other enumeration.** Every other step's frame carries `no_enumeration`; pass that line to the worker. Some pinned Patron procedures (Reaper step 5 among them) still call Hecate, and this line overrides them. Nothing checks that a worker obeyed.
+
 **Enumeration.** hecate.enumerate gets one entry and nothing else: frame['entry'], case_limit and case_bytes. Give that worker only that feature's specification slice. Its value is the name of a record holding a tree: {title, children: [...]} down to leaves {title, spec}, where spec names the specification line; {title, cut: true} marks a branch the worker did not finish. Horus keeps at most case_limit (40) leaves and case_bytes (8,000) bytes, marks what it drops as cut, and does not ask again. A leaf without a spec line holds the feature. Testgen receives a reference to the kept tree.
 
 **Reaper.** Outside a repair, reaper.inquire replies findings [{id, owner}], or an empty list with no_material_defect true.

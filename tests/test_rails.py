@@ -444,6 +444,18 @@ class BuildOrder(Stub):
         self.assertFalse(self.executed(op='megistus.trace_wire'), 'wiring started')
 
 
+class NoOtherEnumeration(Stub):
+    def test_every_other_step_is_told_not_to_enumerate(self):
+        seen = []
+        self.fault = lambda op, f, r: seen.append((op, f))
+        self.start()
+        self.assertEqual(self.attempt(), '')
+        other = [f for op, f in seen if op != 'hecate.enumerate']
+        self.assertTrue(any(f['operator'] == 'reaper.inquire' for f in other))
+        self.assertTrue(all('Triple Hecate' in f['no_enumeration'] for f in other))
+        self.assertFalse(any('no_enumeration' in f for op, f in seen if op == 'hecate.enumerate'))
+
+
 class Enumeration(Stub):
     def lines(self, scope='card:a'):
         return self.host.state['case_lists'][scope]

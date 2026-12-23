@@ -82,6 +82,10 @@ def load(path):
     return json.loads(path.read_bytes())
 
 
+NO_ENUMERATION = ('Do not call Triple Hecate or expand a set of cases or causes, even where your '
+                  'procedure says to. Work only on what this step names.')
+
+
 def bounded(tree, limit, size):
     """Cap a case tree, depth first. A branch that loses anything is marked cut.
 
@@ -430,6 +434,9 @@ class Run:
                          case_bytes=self.settings['case_bytes'])
         elif getattr(self.local, 'reads', None):
             frame['producers'] = dict(self.local.reads)
+        if not enumerating:
+            # Some pinned procedures (Reaper step 5, Ada, Janus) still call Hecate themselves.
+            frame['no_enumeration'] = NO_ENUMERATION
         if node['operator'] == 'horus.run_suite':
             tested = self.tested(node['scope'])
             with self.lock:
@@ -997,7 +1004,7 @@ class Run:
                            if k.startswith(job+'/'))
         frame = dict(ticket=uuid4().hex, address=job, run=run, revision=revision,
                      attempt=1, identity=self.execution['identity'], output='admission',
-                     results=results, residuals=residuals)
+                     results=results, residuals=residuals, no_enumeration=NO_ENUMERATION)
         self.local.lane, self.local.address = job + '/admission', job
         try:
             admission = self.invoke('lovelace','ada.checkpoint',frame,'admit')
