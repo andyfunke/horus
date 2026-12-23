@@ -395,5 +395,19 @@ class TestRunProof(Stub):
         self.assertIn('ROOT', self.host.state['suites'], 'root integration suite was not run')
 
 
+class BuildOrder(Stub):
+    def test_stalled_test_set_does_not_block_another_card(self):
+        def stall(op, f, r):
+            if op == 'megistus.test_gate' and f['scope'] == 'card:a':
+                r['G2'] = 'MISSING_EVIDENCE'
+        self.fault = stall
+        self.start(manifest(('a', 'b'), []))
+        self.attempt()
+        self.assertTrue(self.executed('card:b', 'megistus.code'), 'card b never started its build')
+        self.assertFalse(self.executed('card:a', 'megistus.code'))
+        self.assertFalse(self.executed(op='horus.wire'))
+        self.assertFalse(self.executed(op='megistus.trace_wire'), 'wiring started')
+
+
 if __name__ == '__main__':
     unittest.main()

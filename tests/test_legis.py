@@ -95,7 +95,7 @@ class Routes(unittest.TestCase):
     def test_healing(self):
         calls=[]
         def repair(op,f,r):
-            if f['phase']=='review' and f['address']=='Testgen/card:b/09':
+            if f['phase']=='review' and f['address']=='Build/card:b/09':
                 calls.append((f['revision'],f.get('producers',{}).get('a')))
                 if len(calls)==1:
                     r.update(decision='heal',owner='a',readers=['b'])
@@ -116,7 +116,7 @@ class Routes(unittest.TestCase):
 
     def test_rejected_rejoin(self):
         def swap(op,f,r):
-            if f['phase']=='review' and f['address']=='Testgen/card:b/09':
+            if f['phase']=='review' and f['address']=='Build/card:b/09':
                 r.update(decision='heal',owner='a',readers=['b'])
             if op=='ada.rejoin':
                 r['caller_ticket']='other'
@@ -127,10 +127,10 @@ class Routes(unittest.TestCase):
 
     def test_changed_premise(self):
         def repeat(op,f,r):
-            if f['phase']=='review' and f['address']=='Testgen/ROOT/04' and f['attempt']==1:
+            if f['phase']=='review' and f['address']=='Build/ROOT/04' and f['attempt']==1:
                 r.update(decision='repeat',new_premise='delta',counterexample='witness')
         self.mode=repeat
         self.host.run()
-        self.assertEqual(self.host.state['attempts']['e1/Testgen/ROOT/01'],2)
+        self.assertEqual(self.host.state['attempts']['e1/Build/ROOT/01'],2)
         self.assertTrue(all(x['matched_count']==1 and not x['invalid_count']
                             for x in self.host.canary.matrix()))
