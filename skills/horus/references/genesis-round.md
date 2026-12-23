@@ -27,7 +27,7 @@ Resolve the approved revision from the commission's verified registry. The regis
 
 | Patron / skill | Orchestration binding |
 |---|---|
-| Hecate / `triple-hecate` | Commission or disputed premise → requisite obligation scope → contract owner. |
+| Hecate / `triple-hecate` | One specification entry, in Testgen only → capped case tree → test author. A tree enumerator, never used on one fixed thing. |
 | Jacquard / `jacquard` | Obligation scope → examinable contract and recipients → scheduler and construction examiner. |
 | Ada / `lovelace` | Eligible frame and actual outcomes → continuation decision → worker or saved caller. |
 | Megistus / `trismegistus` | Admitted contract and available observations, candidate when present → qualified lowering or repair return → responsible premise or parent join. |
