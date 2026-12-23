@@ -206,8 +206,8 @@ class Run:
         require('healing' not in manifest, 'Healing needs a suspended parent')
         self.execution = self.compile(self.manifest)
         self.act = act
-        # One read-only worker for Ariadne: auditor(packet) -> reply. Without it she rules on
-        # what code settles and says which answer is missing.
+        # One read-only worker for Ariadne: auditor(packet) -> reply. Binding it has Horus call
+        # her on a stall; a ruling handed to audit_ruling applies either way.
         self.auditor = auditor
         self.auditing = root/'ariadne/PROCEDURE.md'
         self.reconcile = reconcile
@@ -1088,7 +1088,9 @@ class Run:
         rulings = self.state.get('rulings') or {}
         for lane, ruling in list(rulings.items()):
             marks = ruling.get('marks')
-            if marks and marks != self.marks(lane.rpartition(':')[2]):
+            # Only something that existed at the ruling and then changed counts.
+            if marks and any(was is not None and was != now for was, now in
+                             zip(marks, self.marks(lane.rpartition(':')[2]))):
                 del rulings[lane]
                 self.note(f'ariadne: hold on {lane} lifted: its specification or tests changed')
         if rulings:
@@ -1098,7 +1100,8 @@ class Run:
     def audit_stalls(self):
         """Call Ariadne once for each distinct stall, which includes a red the spot heals did not
         clear and an edited gate. Unchanged evidence is not asked about again."""
-        audit = self.auditor_script()
+        # Only a host that binds her worker has her on the run; without one nothing changes.
+        audit = self.auditor and self.auditor_script()
         if not audit:
             return
         operators = {n['address']: n['operator'] for n in self.execution['nodes']}

@@ -199,6 +199,7 @@ class RetryCheck(Stub):
 
     def test_a_ruling_on_no_live_stop_holds_nothing_and_a_hold_must_lift(self):
         self.start()
+        self.host.state['frozen']['a'] = 'first'
         self.host.audit_ruling(dict(epoch=None, repair_allowed=False, open=['State'], hold=None))
         self.host.may_repair('a')
         with self.assertRaisesRegex(Hold, 'nothing that lifts it'):
