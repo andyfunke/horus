@@ -1,4 +1,6 @@
 """Run with PATRONS pointing to the verified dependency directory."""
+import hashlib
+import json
 import os
 import sys
 import unittest
@@ -18,7 +20,16 @@ class Routes(unittest.TestCase):
         self.addCleanup(self.temp.cleanup)
         self.calls = []
         self.mode = None
-        self.host = Run(os.environ['PATRONS'], MANIFEST, self.temp.name, self.act)
+        self.records = {}
+        self.host = Run(os.environ['PATRONS'], MANIFEST, self.temp.name, self.act,
+                        record=self.records.get)
+
+    def record(self, kind, f, gate=None, actor='judge'):
+        raw = json.dumps(dict(kind=kind, ticket=f['ticket'], revision=f['revision'], gate=gate,
+                              verdict='PASS', actor=actor)).encode()
+        ref = f'record-{len(self.records)}'
+        self.records[ref] = dict(sha256=hashlib.sha256(raw).hexdigest(), bytes=raw)
+        return ref
 
     def act(self, actor, op, f):
         if f['phase']=='execute' and not getattr(self,'skip',False):
@@ -29,13 +40,15 @@ class Routes(unittest.TestCase):
                  epochal='recipient', claim=f['address'], current=True, coverage='fixture',
                  revision=f['revision'], tiers=self.host.guards['tiers'].get(op),
                  authorization='fixture', preservation=True, current_expansion=True,
-                 search_exhausted=True, **dict.fromkeys(self.host.guards['megistus'],'PASS'))
+                 search_exhausted=True, actor=actor, **dict.fromkeys(self.host.guards['megistus'],'PASS'))
         if f['phase']=='select':
             r['decision']='dispatch'
+        if f['phase']=='execute' and f.get('gate') and f['gate']!='hecate':
+            r['records']={g:self.record('gate',f,g) for g in self.host.guards['megistus']}
         if op=='examiner.independent':
-            r.update(independent_witness='fixture')
-        if op=='horus.deliver':
-            r.update(recipient_effect='fixture')
+            r.update(independent_witness=self.record('witness',f,actor='examiner'))
+        if op=='horus.deliver' and f['phase']=='execute':
+            r.update(recipient_effect=self.record('effect',f))
         if op=='canary.actual':
             r.update(reader='b',receipt='fixture')
         if op=='canary.settle':

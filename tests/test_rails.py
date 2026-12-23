@@ -158,5 +158,42 @@ class RetryCheck(Stub):
         self.assertEqual(len(self.host.state['children']), 3)
 
 
+class ReceiptCheck(Stub):
+    def submit(self, operator, field, change):
+        def fault(op, f, r):
+            if op == operator and f['phase'] == 'execute':
+                r[field] = change(f, r)
+        self.fault = fault
+        self.start()
+        return self.attempt()
+
+    def test_bare_string_witness_is_refused(self):
+        message = self.submit('examiner.independent', 'independent_witness', lambda f, r: 'x')
+        self.assertIn('unresolved witness record', message)
+
+    def test_bare_string_delivery_effect_is_refused(self):
+        message = self.submit('horus.deliver', 'recipient_effect', lambda f, r: 'x')
+        self.assertIn('unresolved effect record', message)
+
+    def test_real_records_are_accepted(self):
+        self.start()
+        self.assertEqual(self.attempt(), '')
+
+    def test_failed_record_cannot_back_a_pass(self):
+        message = self.submit('megistus.code', 'records', lambda f, r: {
+            g: self.record('gate', f, g, verdict='FAIL') for g in r['records']})
+        self.assertIn('does not back', message)
+
+    def test_one_record_cannot_back_six_gates(self):
+        message = self.submit('megistus.code', 'records', lambda f, r: dict.fromkeys(
+            r['records'], r['records']['G1']))
+        self.assertIn('does not back this G2', message)
+
+    def test_examiner_must_not_be_the_producer(self):
+        message = self.submit('examiner.independent', 'independent_witness', lambda f, r:
+                              self.record('witness', f, actor='worker:trismegistus'))
+        self.assertIn('not independent', message)
+
+
 if __name__ == '__main__':
     unittest.main()

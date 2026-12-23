@@ -18,6 +18,8 @@ SETTINGS = dict(
 )
 # Calls held back from a spent allowance so the partial package can still ship.
 CLOSING = ('ada.checkpoint', 'horus.partial', 'ada.checkpoint')
+# Operators whose actor counts as a producer of the artifact the examiner judges.
+PRODUCERS = ('megistus.code', 'horus.flash', 'horus.wire')
 # Context that carries worker results travels by reference.
 BY_REFERENCE = ('fault', 'operand', 'finding', 'repair', 'counterexample', 'branch',
                 'branch_result', 'residuals')
@@ -70,7 +72,7 @@ def module(path):
 
 class Run:
     def __init__(self, directory, manifest, workspace, act, *, resume=False, reconcile=None,
-                 settings=None, binding=None):
+                 settings=None, binding=None, record=None):
         self.entries = installed(directory)
         self.entries['horus'] = str(ROOT / ('SKILL.md' if (ROOT/'SKILL.md').exists() else 'PROCEDURE.md'))
         root = Path(directory)
@@ -83,6 +85,7 @@ class Run:
         self.act = act
         self.reconcile = reconcile
         self.binding = binding or {}
+        self.record = record
         self.settings = dict(SETTINGS, **(settings or {}))
         self.local = threading.local()
         self.lock = threading.RLock()
@@ -104,7 +107,7 @@ class Run:
                               attempts={}, jobs={}, children={}, history=[], deferred={},
                               saved={}, partial=None, complete=False,
                               spend=dict(calls=0, tokens=0), ledger=[],
-                              retry={}, repairs={})
+                              retry={}, repairs={}, producers=[])
             self.save()
         observer = module(root/'canary/scripts/canary.py')
         self.canonical = observer['canonical']
@@ -253,6 +256,19 @@ class Run:
         review = self.invoke('lovelace','ada.checkpoint',frame,'review')
         return frame, result, review
 
+    def receipt(self, reference, frame, kind, gate=None):
+        """Load a stored record, hash its bytes and bind it to this ticket and revision."""
+        row = self.record(reference) if self.record and isinstance(reference, str) else None
+        require(isinstance(row, dict) and isinstance(row.get('bytes'), bytes)
+                and hashlib.sha256(row['bytes']).hexdigest() == row.get('sha256'),
+                f'unresolved {kind} record')
+        body = json.loads(row['bytes'])
+        require(body.get('kind') == kind and body.get('ticket') == frame['ticket']
+                and body.get('revision') == frame['revision'] and body.get('gate') == gate
+                and body.get('verdict') == 'PASS' and body.get('actor'),
+                f'{kind} record does not back this {gate or "claim"}')
+        return body
+
     def accept(self, frame, result):
         op = frame['operator']
         require(result.get('current') is True, 'stale receipt')
@@ -266,11 +282,22 @@ class Run:
         elif frame.get('gate'):
             require(result.get('claim') == frame['address'] and
                     all(result.get(k) == 'PASS' for k in self.guards['megistus']),
-                    'unqualified crossing')
+                    'unqualified crossing: ' + (', '.join(
+                        k for k in self.guards['megistus'] if result.get(k) != 'PASS')
+                        or 'wrong claim'))
+            records = result.get('records') or {}
+            for k in self.guards['megistus']:
+                self.receipt(records.get(k), frame, 'gate', k)
+        if op in PRODUCERS:
+            require(result.get('actor'), 'unnamed producer')
         if op == 'examiner.independent':
             require(result.get('independent_witness'), 'missing independent examiner')
+            witness = self.receipt(result['independent_witness'], frame, 'witness')
+            require(self.state['producers'] and witness['actor'] not in self.state['producers'],
+                    'examiner is not independent of the producer')
         if op == 'horus.deliver':
             require(result.get('recipient_effect'), 'missing delivery effect')
+            self.receipt(result['recipient_effect'], frame, 'effect')
         if op != 'horus.flash':
             require(result.get('revision') == frame['revision'], 'stale effect')
 
@@ -371,6 +398,10 @@ class Run:
                     outputs.pop(old['address'],None)
             elif action == 'accept':
                 self.accept(frame,result)
+                if op in PRODUCERS:
+                    with self.lock:
+                        if result['actor'] not in self.state['producers']:
+                            self.state['producers'].append(result['actor'])
                 if op == 'reaper.inquire':
                     require(all(result.get(k) for k in self.guards['flash']) and
                             result['owner']==context['child']['owner'] and
