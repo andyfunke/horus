@@ -197,7 +197,10 @@ def module(path):
     return scope
 
 
-class Run:
+_ISIS = module(Path(__file__).with_name('isis_host.py'))
+
+
+class Run(_ISIS['IsisHost']):
     RateLimit = RateLimit
     Busy = Busy
 
