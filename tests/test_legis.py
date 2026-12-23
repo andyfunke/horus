@@ -59,6 +59,9 @@ class Routes(unittest.TestCase):
             r.update(revision='v2')
         if op=='horus.reopen':
             r.update(readers=['b'])
+        if op=='horus.run_suite':
+            r.update(suite=f['suite']['sha256'],actor='runner',
+                     cases=[dict(id='c',result='failed' if f['blank'] else 'passed')])
         if op=='ada.rejoin':
             r.update(caller_ticket=f['caller']['ticket'],healing_run=f['run'])
         if self.mode:

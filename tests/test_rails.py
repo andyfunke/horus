@@ -350,5 +350,50 @@ class ProviderConnection(Stub):
         self.assertTrue(self.complete_lane('card:c'))
 
 
+def cases(*results):
+    return [dict(id=f'case-{i}', result=r) for i, r in enumerate(results)]
+
+
+class TestRunProof(Stub):
+    def suite(self, normal=('passed',), blank=('failed',), **changes):
+        def run(op, f, r):
+            if op == 'horus.run_suite' and f['scope'] == 'card:a':
+                r['cases'] = cases(*(blank if f['blank'] else normal))
+                r.update(changes)
+        self.fault = run
+        self.start()
+        return self.attempt()
+
+    def refused(self, reason, **kwargs):
+        self.assertIn(reason, self.suite(**kwargs))
+        self.assertFalse(self.executed('card:a', 'horus.epoch_join'), 'card joined')
+
+    def test_no_case(self):
+        self.refused('no test case ran', normal=(), blank=())
+
+    def test_all_skipped(self):
+        self.refused('no test case passed', normal=('skipped',), blank=('failed',))
+
+    def test_failed_case(self):
+        self.refused('suite failed', normal=('passed', 'failed'), blank=('failed', 'failed'))
+
+    def test_blank_module_passing(self):
+        self.refused('still passes with its module blanked', blank=('passed',))
+
+    def test_other_suite(self):
+        self.refused('not the frozen tests', suite='something-else')
+
+    def test_card_worker_cannot_run_its_own_suite(self):
+        self.refused('not run by an independent runner', actor='worker:trismegistus')
+
+    def test_normal_suite_passes_once_and_fails_on_the_blank(self):
+        self.assertEqual(self.suite(), '')
+        runs = [c for c in self.calls if c[1] == 'horus.run_suite' and c[4] == 'card:a'
+                and c[2] in ('execute', 'blank')]
+        self.assertEqual([c[2] for c in runs], ['execute', 'blank'])
+        self.assertIn('card:a', self.host.state['suites'])
+        self.assertIn('ROOT', self.host.state['suites'], 'root integration suite was not run')
+
+
 if __name__ == '__main__':
     unittest.main()

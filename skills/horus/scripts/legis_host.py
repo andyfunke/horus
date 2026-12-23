@@ -133,7 +133,8 @@ class Run:
                               attempts={}, jobs={}, children={}, history=[], deferred={},
                               saved={}, partial=None, complete=False,
                               spend=dict(calls=0, tokens=0), ledger=[],
-                              retry={}, repairs={}, producers=[], current={}, reads={}, healed={})
+                              retry={}, repairs={}, producers=[], current={}, reads={}, healed={},
+                              frozen={}, suites={})
             self.save()
         observer = module(root/'canary/scripts/canary.py')
         self.canonical = observer['canonical']
@@ -241,6 +242,8 @@ class Run:
         if limit is None and deadline is None:
             return self.act(actor, op, request)
         state = dict(last=time.monotonic(), tool=None)
+        if op == 'horus.run_suite':
+            state['tool'] = state['last']
         done, outcome = threading.Event(), {}
 
         def activity(kind='token'):
@@ -333,6 +336,13 @@ class Run:
         self.local.address = node['address']
         if getattr(self.local, 'reads', None):
             frame['producers'] = dict(self.local.reads)
+        if node['operator'] == 'horus.run_suite':
+            tested = self.tested(node['scope'])
+            with self.lock:
+                require(tested in self.state['frozen'], 'no frozen tests for ' + tested)
+                tests = self.state['frozen'][tested]
+            frame.update(suite=self.put(tested + '/frozen_tests', tests), blank=False,
+                         blank_scope=self.manifest['cards'] if tested == 'ROOT' else [tested])
         selection = self.invoke('lovelace','ada.checkpoint',frame,'select')
         require(selection.get('decision') == 'dispatch' and selection.get('imminent')
                 and selection.get('epochal'), 'Ada withheld dispatch')
@@ -356,6 +366,12 @@ class Run:
         require(result.get('output') == node['output'] and 'value' in result, 'wrong output')
         del frame['read_instruction']
         require(len(observed)==1, 'recipient skipped instruction')
+        if node['operator'] == 'horus.run_suite':
+            # The same suite again with the public entry blanked; it has to notice.
+            blank = self.invoke(node['recipient'], node['operator'], dict(frame, blank=True), 'blank')
+            require(blank.get('output') == node['output'] and blank.get('suite') == result.get('suite'),
+                    'blank run of a different suite')
+            result = dict(result, value=result.get('cases'), blank_cases=blank.get('cases'))
         frame.update(selection=selection, observation=observed[0])
         require(not self.canary.observer_gaps, 'missing observation')
         frame['result'] = result
@@ -426,6 +442,27 @@ class Run:
             self.state['saved'].pop(key, None)
             self.state['reads'].pop(key, None)
 
+    def tested(self, scope):
+        kind, _, name = scope.partition(':')
+        return name if kind in ('card', 'owner') else 'ROOT'
+
+    def judge_suite(self, frame, result):
+        """At least one case passed, none failed, and the blanked module made it fail."""
+        def outcomes(cases):
+            require(isinstance(cases, list) and cases, 'no test case ran')
+            require(all(isinstance(c, dict) and isinstance(c.get('id'), str)
+                        and c.get('result') in ('passed', 'failed', 'skipped') for c in cases)
+                    and len({c['id'] for c in cases}) == len(cases), 'malformed suite run')
+            return {c['id']: c['result'] for c in cases}
+        normal, blank = outcomes(result.get('cases')), outcomes(result.get('blank_cases'))
+        require(result.get('suite') == frame['suite']['sha256'], 'suite is not the frozen tests')
+        require('failed' not in normal.values(), 'suite failed')
+        require('passed' in normal.values(), 'no test case passed')
+        require(blank.keys() == normal.keys(), 'blank run ran different cases')
+        require('failed' in blank.values(), 'suite still passes with its module blanked')
+        require(result.get('actor') and result['actor'] not in self.state['producers'],
+                'suite was not run by an independent runner')
+
     def accept(self, frame, result):
         op = frame['operator']
         require(result.get('current') is True, 'stale receipt')
@@ -450,6 +487,8 @@ class Run:
                 self.receipt(records.get(k), frame, 'gate', k)
         if op in PRODUCERS:
             require(result.get('actor'), 'unnamed producer')
+        if op == 'horus.run_suite':
+            self.judge_suite(frame, result)
         if op == 'examiner.independent':
             require(result.get('independent_witness'), 'missing independent examiner')
             witness = self.receipt(result['independent_witness'], frame, 'witness')
@@ -576,6 +615,19 @@ class Run:
                     outputs.pop(old['address'],None)
             elif action == 'accept':
                 self.accept(frame,result)
+                if op == 'megistus.test_gate' and n['scope'].startswith('card:'):
+                    with self.lock:
+                        self.state['frozen'][n['scope'][5:]] = result['value']
+                if op == 'megistus.root_integration_testgen':
+                    with self.lock:
+                        self.state['frozen']['ROOT'] = result['value']
+                if op == 'horus.run_suite':
+                    # The run's own output is the Canary record.
+                    record = dict(kind='suite', ticket=frame['ticket'], revision=frame['revision'],
+                                  actor=result['actor'], suite=result['suite'],
+                                  cases=result['cases'], blank=result['blank_cases'])
+                    with self.lock:
+                        self.state['suites'][n['scope']] = self.put(n['address'] + '/suite', record)
                 if op in PRODUCERS:
                     with self.lock:
                         if result['actor'] not in self.state['producers']:
