@@ -20,3 +20,25 @@ The callable receives (actor, operator, frame). Resolve the supplied procedure, 
 Ada review returns decision accept, repeat (counterexample and new_premise), heal (owner and readers), a named conditional branch with a new premise, or a hold. Mark repair_failed on a repeat that needs a fresh settlement. Job admit requires current acceptance. Keep bulky evidence outside the session file. Verify the independent effects before accepting any acknowledgment. The built-in Canary placement covers adapter input only. Product instrumentation, authentication, host wakeup, independent review and reconciliation after interruption are host duties. A Hold leaves the session for reconciliation. Never relaunch it as fresh to clear a debt.
 
 An independent examination attaches independent_witness to its report. Delivery attaches recipient_effect for the actual target. The host must resolve both evidence references before accepting the return.
+
+## Configure a host
+
+Run(patrons_dir, manifest, session_dir, act, record=..., tools=..., binding=..., settings=..., reconcile=..., resume=False). Then run(capacity), or resume(capacity) on a session started earlier. act(actor, operator, frame) is described above. Without record and tools the run holds.
+
+**tools(actor, operator)** returns the names of every tool the worker for this position actually holds. Nothing returned means refused. The allow-list is settings shell_tools, file_tools and return_tools. Only operators in settings shell_operators may hold a shell. If your host names tools differently, set shell_tools and file_tools to its names. binding[operator]['tools'] can narrow the list and cannot widen it. A refusal does not remove a tool: start each worker with only these tools, so their definitions never enter its context.
+
+**Claude Code worker.** Define one agent type with `tools: Bash, Read, Write, Edit` for shell operators and one with `tools: Read, Write, Edit` for the rest, in .claude/agents/ before the session starts. From the command line, `claude -p --tools "Bash,Read,Write,Edit" --strict-mcp-config` offers the same four.
+
+**A shell reaches the network.** The tool list does not stop that. Limit it outside the worker: an outbound allow-list on the machine or cloud environment, a container with no network, or the host's shell sandbox. Name rules such as "no curl" are not a limit.
+
+**record(ref)** returns {'sha256', 'bytes'} for a stored record. The bytes are JSON with kind (gate, witness or effect), ticket, revision, gate (G1 to G6, or null), verdict 'PASS' and actor, matching the frame. A gate position replies records {G1..G6: ref}, the independent examiner replies independent_witness, delivery replies recipient_effect. Keep the store where workers cannot write. Every producing position replies actor, and the examiner's actor must not be one of them.
+
+**Suite runner (actor 'bound runner').** horus.run_suite is called twice with the same ticket: phase execute, then phase blank with frame['blank'] true and frame['blank_scope'] naming the features to blank. Reply cases [{id, result: passed, failed or skipped}], suite = frame['suite']['sha256'] (the frozen tests reference), and actor. Your host turns that reference into the files it runs. scripts/run_suite.py runs a Python unittest directory against a source directory, then again with the named module bodies blanked: run(suite_dir, source_dir, modules, blank=frame['blank']). Its blank keeps names and makes every function return None.
+
+**Stall and deadline.** Call frame['activity']('token') while a worker generates and frame['activity']('tool') while it runs a tool or test. Silence for stall_seconds (30) marks a stall. A tool run is bounded by binding[operator]['deadline'] in seconds, so declare one for every shell operator. Set stall_seconds to None only where tokens cannot be observed. reconcile(ticket, row) returns True once you know what a stalled or interrupted send did.
+
+**Concurrency, limits and spend.** act must be safe at your capacity. On a provider limit raise Run.RateLimit(retry_after, sent=False) only if nothing was sent. An allowance in the manifest needs binding[operator]['input'] and ['output'] maxima, and replies report usage {input, output}.
+
+**Frames.** Payloads arrive as {address, sha256} references: frame['read_reference'](reference) opens one.
+
+**Reaper.** Outside a repair, reaper.inquire replies findings [{id, owner}], or an empty list with no_material_defect true.
