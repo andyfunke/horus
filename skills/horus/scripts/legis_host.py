@@ -18,6 +18,15 @@ SETTINGS = dict(
     repair_limit=3,             # repairs of one feature in a run
     stall_seconds=30,           # silence during inference; None where tokens cannot be observed
     provider_retry_limit=5,     # provider-limit retries of one send
+    # A worker may hold these tools and no others, under whichever names its host uses.
+    shell_tools=('shell', 'Bash'),
+    file_tools=('filesystem', 'Read', 'Write', 'Edit'),
+    return_tools=('SubagentHandback',),   # the host's own channel for handing a reply back
+    # Steps that run something. Every other step gets files only.
+    shell_operators=('chiron.install', 'megistus.code', 'megistus.lower_code', 'megistus.trace_wire',
+                     'horus.run_suite', 'reader.execute', 'horus.epoch_qualify', 'horus.wire',
+                     'horus.root_join', 'horus.flash', 'horus.deliver', 'horus.reproduce',
+                     'examiner.independent'),
 )
 # Calls held back from a spent allowance so the partial package can still ship.
 CLOSING = ('ada.checkpoint', 'horus.partial', 'ada.checkpoint')
@@ -226,13 +235,21 @@ class Run:
                 row.update(usage={k: usage[k] for k in ('input', 'output')}, charged=used)
 
     def permit(self, actor, op):
-        """A worker holding more tools than its step declares is refused before dispatch."""
-        allowed = self.binding.get(op, {}).get('tools')
-        if self.tools is None:
-            require(allowed is None, 'tool grant cannot be verified for ' + op)
-            return
-        extra = sorted(set(self.tools(actor, op)) - set(allowed or ()))
-        require(not extra, f'worker for {op} has undeclared tools: ' + ', '.join(extra))
+        """Refuse, before dispatch, a worker holding any tool its step does not allow.
+
+        Shell and files is the whole allow-list. A binding can narrow it, never widen it.
+        A host that does not report the worker's tools is refused.
+        """
+        held = self.tools(actor, op) if self.tools else None
+        require(isinstance(held, (list, tuple, set, frozenset)), 'tools not reported for ' + op)
+        allowed = set(self.settings['file_tools'])
+        if op in self.settings['shell_operators']:
+            allowed |= set(self.settings['shell_tools'])
+        declared = self.binding.get(op, {}).get('tools')
+        if declared is not None:
+            allowed &= set(declared)
+        extra = sorted(set(held) - allowed - set(self.settings['return_tools']))
+        require(not extra, f'worker for {op} has tools that are not allowed: ' + ', '.join(extra))
 
     def dispatch(self, actor, op, request):
         """Run the worker where it can be abandoned. A late reply is ignored.

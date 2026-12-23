@@ -22,7 +22,7 @@ class Routes(unittest.TestCase):
         self.mode = None
         self.records = {}
         self.host = Run(os.environ['PATRONS'], MANIFEST, self.temp.name, self.act,
-                        record=self.records.get)
+                        record=self.records.get, tools=lambda actor, op: [])
 
     def record(self, kind, f, gate=None, actor='judge'):
         raw = json.dumps(dict(kind=kind, ticket=f['ticket'], revision=f['revision'], gate=gate,

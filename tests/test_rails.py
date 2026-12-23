@@ -276,10 +276,39 @@ class RepairReturn(Stub):
 class WorkerBinding(Stub):
     def test_extra_tool_is_refused_before_dispatch(self):
         def tools(actor, op):
-            return ['read', 'shell'] if op == 'megistus.code' else ['read']
-        self.start(binding=declared(tools=['read']), tools=tools)
-        self.assertIn('undeclared tools: shell', self.attempt())
+            return ['Read', 'Bash'] if op == 'megistus.code' else ['Read']
+        self.start(binding=declared(tools=['Read']), tools=tools)
+        self.assertIn('not allowed: Bash', self.attempt())
         self.assertFalse(self.executed(op='megistus.code'))
+
+    def test_a_binding_cannot_widen_the_allow_list(self):
+        self.start(binding=declared(tools=['Read', 'SendMessage']),
+                   tools=lambda actor, op: ['Read', 'SendMessage'])
+        self.assertIn('not allowed: SendMessage', self.attempt())
+        self.assertFalse(self.executed())
+
+    def test_third_tool_is_refused_with_nothing_declared(self):
+        self.start(tools=lambda actor, op: ['Bash', 'Read', 'WebFetch'])
+        self.assertIn('WebFetch', self.attempt())
+        self.assertFalse(self.executed())
+
+    def test_host_that_reports_nothing_is_refused(self):
+        for tools in (None, lambda actor, op: None):
+            self.start(tools=tools)
+            self.assertIn('tools not reported', self.attempt())
+            self.assertFalse(self.calls)
+
+    def test_step_that_runs_nothing_gets_no_shell(self):
+        self.start(tools=lambda actor, op: ['Bash', 'Read'] if op == 'megistus.testgen' else ['Read'])
+        self.assertIn('not allowed: Bash', self.attempt())
+        self.assertFalse(self.executed(op='megistus.testgen'))
+
+    def test_shell_and_files_run_the_whole_rail(self):
+        def tools(actor, op):
+            shell = op in legis_host.SETTINGS['shell_operators']
+            return ['Read', 'Write', 'Edit', 'SubagentHandback'] + (['Bash'] if shell else [])
+        self.start(tools=tools)
+        self.assertEqual(self.attempt(), '')
 
     def test_silent_worker_is_marked_stalled_and_not_resent(self):
         release = threading.Event()

@@ -49,6 +49,7 @@ class Stub(unittest.TestCase):
             self.sessions += 1
             workspace = Path(self.temp.name)/str(self.sessions)
         options.setdefault('record', self.records.get)
+        options.setdefault('tools', lambda actor, op: [])
         self.workspace = workspace
         self.host = Run(os.environ['PATRONS'], plan or manifest(), workspace, self.act,
                         **{k: v for k, v in options.items() if k in known})
