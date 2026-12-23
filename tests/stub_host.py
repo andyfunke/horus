@@ -39,6 +39,8 @@ class Stub(unittest.TestCase):
         self.records = {}
         self.fault = None
         self.sessions = 0
+        # Positions whose result reports a counterexample, so that Ada is called there.
+        self.contested = set()
 
     def start(self, plan=None, workspace=None, **options):
         # Only pass what this Run accepts, so the same checks can run against older code.
@@ -99,6 +101,8 @@ class Stub(unittest.TestCase):
         if op == 'horus.run_suite':
             r.update(suite=f['suite']['sha256'], actor='runner-1', cases=[
                 dict(id='case-1', result='failed' if f.get('blank') else 'passed')])
+        if phase == 'execute' and (op, f.get('scope')) in self.contested:
+            r['counterexample'] = 'contested'
         if self.fault:
             self.fault(op, f, r)
         return r

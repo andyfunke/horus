@@ -87,6 +87,8 @@ class Handoff(Stub):
             if op == 'megistus.code' and f['scope'] == 'card:a':
                 r['value'] = 'x' * 200_000
         self.fault = huge
+        # A review frame carries the result, so ask Ada about it.
+        self.contested = {('megistus.code', 'card:a')}
         self.start()
         self.assertIn('oversize handoff', self.attempt())
         self.assertFalse(self.host.complete)
@@ -133,6 +135,7 @@ class RetryCheck(Stub):
             if (f['phase'] == 'execute' and op == 'megistus.code' and f['scope'] == 'card:a'):
                 r['evidence'] = evidence(len(taken))
         self.fault = repeat
+        self.contested = {('megistus.code', 'card:a')}
         self.start()
         return self.attempt()
 
@@ -155,6 +158,7 @@ class RetryCheck(Stub):
                 heals.append(1)
                 r.update(decision='heal', owner='a', readers=['b'])
         self.fault = heal
+        self.contested = {('megistus.code', 'card:a')}
         self.start()
         self.assertIn('repair limit', self.attempt())
         self.assertEqual(len(self.host.state['children']), 3)
@@ -212,6 +216,7 @@ class RepairReturn(Stub):
                 pending.pop(0)
                 r.update(decision='heal', owner='a', readers=['b', 'c'])
         self.fault = heal
+        self.contested = set(addresses)
         return frames
 
     def test_every_later_reader_gets_the_repaired_revision(self):
@@ -260,6 +265,7 @@ class RepairReturn(Stub):
             if f['phase'] == 'review' and op == 'ada.checkpoint' and f['operator'] == 'ada.rejoin':
                 threading.Timer(0.5, repaired.set).start()
         self.fault = race
+        self.contested = {('megistus.code', 'card:x')}
         self.start(manifest(('a', 'b', 'x'), [('a', 'b')]))
         self.assertEqual(self.attempt(capacity=3), '')
         builds = [c for c in self.executed('card:b', 'megistus.code')]
@@ -473,6 +479,33 @@ class Settle(Stub):
         self.fault = silent
         self.start()
         self.assertIn('no material defect', self.attempt())
+
+
+class AdaCheckpoint(Stub):
+    def ada(self):
+        return [c for c in self.calls if c[1] == 'ada.checkpoint']
+
+    def test_clean_run_calls_ada_only_for_admissions_wiring_settle_and_delivery(self):
+        self.start()
+        self.assertEqual(self.attempt(), '')
+        operators = {n['address']: n['operator'] for n in self.host.execution['nodes']}
+        for call in self.ada():
+            if call[2] != 'admit':
+                address = call[3]
+                self.assertTrue(address.startswith(('Wiring/', 'Delivery/')) or operators[address]
+                                in ('horus.settle', 'horus.root_join'), address)
+        self.assertEqual(sum(c[2] == 'admit' for c in self.ada()),
+                         len(self.host.execution['after']))
+        self.assertFalse([c for c in self.ada() if c[4] and c[4].startswith('card:')])
+
+    def test_injected_failure_still_reaches_ada(self):
+        def fail(op, f, r):
+            if op == 'megistus.code' and f['scope'] == 'card:a' and f['phase'] == 'execute':
+                r['G1'] = 'FAIL'
+        self.fault = fail
+        self.start()
+        self.assertIn('G1', self.attempt())
+        self.assertTrue([c for c in self.ada() if c[2] == 'review' and c[4] == 'card:a'])
 
 
 if __name__ == '__main__':

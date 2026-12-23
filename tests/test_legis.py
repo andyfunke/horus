@@ -66,6 +66,8 @@ class Routes(unittest.TestCase):
                      cases=[dict(id='c',result='failed' if f['blank'] else 'passed')])
         if op=='ada.rejoin':
             r.update(caller_ticket=f['caller']['ticket'],healing_run=f['run'])
+        if f['phase']=='execute' and f['address'] in ('Build/card:b/09','Build/ROOT/04'):
+            r['counterexample']='contested'  # a disputed result is one Ada is asked about
         if self.mode:
             self.mode(op,f,r)
         return r

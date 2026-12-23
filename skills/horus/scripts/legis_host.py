@@ -23,6 +23,10 @@ SETTINGS = dict(
 CLOSING = ('ada.checkpoint', 'horus.partial', 'ada.checkpoint')
 # Operators whose actor counts as a producer of the artifact the examiner judges.
 PRODUCERS = ('megistus.code', 'horus.flash', 'horus.wire')
+# Ada still decides wiring, delivery and settle positions, and anything carrying a fault.
+ADA_OPERATORS = ('horus.wire', 'horus.swarm_collect', 'horus.root_join', 'horus.deliver',
+                 'horus.partial', 'horus.settle')
+FAULTS = ('fault', 'branch', 'caller', 'child', 'counterexample', 'repair', 'finding')
 # Context that carries worker results travels by reference.
 BY_REFERENCE = ('fault', 'operand', 'finding', 'repair', 'counterexample', 'branch',
                 'branch_result', 'residuals', 'suites', 'gate_failures', 'findings')
@@ -343,7 +347,13 @@ class Run:
                 tests = self.state['frozen'][tested]
             frame.update(suite=self.put(tested + '/frozen_tests', tests), blank=False,
                          blank_scope=self.manifest['cards'] if tested == 'ROOT' else [tested])
-        selection = self.invoke('lovelace','ada.checkpoint',frame,'select')
+        clean = (node.get('job') != 'Wiring' and node['operator'] not in ADA_OPERATORS
+                 and not any(k in context for k in FAULTS))
+        if clean:
+            selection = dict(ticket=frame['ticket'], decision='dispatch', imminent=node['output'],
+                             epochal=node.get('job') or 'healing', evidence='rule: clean step')
+        else:
+            selection = self.invoke('lovelace','ada.checkpoint',frame,'select')
         require(selection.get('decision') == 'dispatch' and selection.get('imminent')
                 and selection.get('epochal'), 'Ada withheld dispatch')
         # Observe the actual handoff to the receiving adapter. Internal product
@@ -375,8 +385,26 @@ class Run:
         frame.update(selection=selection, observation=observed[0])
         require(not self.canary.observer_gaps, 'missing observation')
         frame['result'] = result
-        review = self.invoke('lovelace','ada.checkpoint',frame,'review')
+        if clean and self.passes(frame, result):
+            review = dict(ticket=ticket, decision='accept', by_rule=True,
+                          evidence='rule: guards passed')
+        else:
+            review = self.invoke('lovelace','ada.checkpoint',frame,'review')
         return frame, result, review
+
+    def passes(self, frame, result):
+        """A current passing expected return: no counterexample, stall or finding."""
+        if result.get('counterexample') or result.get('stall'):
+            return False
+        if frame['operator'] == 'reaper.inquire' and (result.get('findings') or 'child' in frame):
+            return False
+        try:
+            self.accept(frame, result)
+        except Stale:
+            raise
+        except Hold:
+            return False
+        return True
 
     def receipt(self, reference, frame, kind, gate=None):
         """Load a stored record, hash its bytes and bind it to this ticket and revision."""
@@ -703,7 +731,7 @@ class Run:
                         self.state['saved'][saved] = dict(outputs)
             else:
                 raise Hold('unresolved Ada decision: '+str(action))
-            self.retire(frame,result,action)
+            self.retire(frame,result,'rule' if review.get('by_rule') else action)
         return outputs
 
     def run(self, capacity=1):
