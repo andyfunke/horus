@@ -48,6 +48,24 @@ class Born(Stub):
         self.assertIn('no mark', message)
         self.assertFalse(self.host.state['frozen'], 'a test was frozen without a mark')
 
+    def test_a_runner_that_returns_no_report_is_told_what_to_do(self):
+        self.bornreport = lambda f: f['address']       # the old stub answer: an address, no report
+        self.start()
+        message = self.attempt()
+        self.assertIn('horus.born reply', message)
+        self.assertIn('run born.py', message)
+        self.assertFalse(self.host.state['frozen'])
+
+    def test_a_writer_that_leaves_no_witness_is_refused_by_name(self):
+        def bare(f):
+            for p in Path(self.born_dir(f), 'tests').glob('*.witness.json'):
+                p.unlink()
+            return self.make_report(f)
+        self.bornreport = bare
+        self.start()
+        self.assertIn('no witness', self.attempt())
+        self.assertFalse(self.host.state['frozen'])
+
     def test_a_mark_reused_after_the_test_was_edited_is_refused(self):
         seen = {}
 
