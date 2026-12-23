@@ -19,11 +19,11 @@
     },
     "reaper": {
       "repo": "andyfunke/reaper",
-      "commit": "95832e208f9462b1a0853a1596c98b04684850a7",
+      "commit": "b072f3148c628b2a761a336b53cf21c295fa1387",
       "files": {
         "SKILL.md": {
           "local": "reaper/SKILL.md",
-          "sha256": "1fffd52a6cc676c0987a8ab6877a1ff456dd920086906f3723e4b740198f6e7c",
+          "sha256": "b63f64424dc7f8679922c35be197a8d8c50b58dc05aceafdf0876c77400c11e7",
           "source_path": "skills/reaper/SKILL.md"
         },
         "reaper.py": {
