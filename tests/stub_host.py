@@ -50,6 +50,8 @@ class Stub(unittest.TestCase):
             workspace = Path(self.temp.name)/str(self.sessions)
         options.setdefault('record', self.records.get)
         options.setdefault('tools', lambda actor, op: [])
+        # The checks of the judged order; code first has its own class.
+        options['settings'] = dict({'code_first': False}, **options.get('settings') or {})
         self.workspace = workspace
         self.host = Run(os.environ['PATRONS'], plan or manifest(), workspace, self.act,
                         **{k: v for k, v in options.items() if k in known})

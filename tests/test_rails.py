@@ -1,4 +1,5 @@
 """One check per rail. Run with PATRONS pointing at the verified dependency directory."""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -1001,6 +1002,84 @@ class AdaCheckpoint(Stub):
         self.start()
         self.assertIn('G1', self.attempt())
         self.assertTrue([c for c in self.ada() if c[2] == 'review' and c[4] == 'card:a'])
+
+
+class CodeFirst(Stub):
+    """Paper gates are advisory, one report judges the run, and only a red costs a model."""
+
+    def setUp(self):
+        super().setUp()
+        self.reds = set()
+        self.frames = []
+        self.fault = self.report
+
+    def report(self, op, f, r):
+        self.frames.append((op, f.get('scope'), {k: v for k, v in f.items() if not callable(v)},
+                            f['phase']))
+        if op == 'horus.run_suite' and f.get('report') and f['phase'] == 'execute':
+            names = ['a', 'b', 'c', 'ROOT']
+            rows = [dict(feature=n, test='t', status='red' if n in self.reds else 'green')
+                    for n in names] + [dict(feature='a-b', test='wiring', status='green')]
+            raw = json.dumps(dict(rows=rows)).encode()
+            ref = f'report-{len(self.records)}'
+            self.records[ref] = dict(sha256=hashlib.sha256(raw).hexdigest(), bytes=raw)
+            r.update(report=ref, value=ref)
+
+    def go(self):
+        self.start(settings=dict(code_first=True))
+        return self.attempt()
+
+    def modelled(self):
+        """Executed positions a model would be spent on."""
+        return [(op, scope) for op, scope, f, phase in self.frames
+                if phase == 'execute' and not f.get('mechanical')]
+
+    def test_nothing_is_modelled_between_the_last_code_write_and_the_final_judgment(self):
+        self.assertEqual(self.go(), '')
+        self.assertTrue(self.host.complete)
+        calls = self.modelled()
+        last = max(i for i, c in enumerate(calls)
+                   if c[0] in ('megistus.lower_code', 'horus.wire'))
+        self.assertEqual(calls[last + 1], ('megistus.gates', 'ROOT'))
+        self.assertEqual([c for c in calls if c[0] == 'megistus.gates'], [('megistus.gates', 'ROOT')])
+        self.assertEqual(calls[last + 2][0], 'examiner.independent')
+        for op in ('megistus.up', 'megistus.down', 'megistus.test_gate', 'megistus.plan',
+                   'megistus.code', 'reaper.inquire'):
+            self.assertNotIn(op, [c[0] for c in calls])
+        [final] = [f for op, _, f, phase in self.frames
+                   if op == 'megistus.gates' and phase == 'execute']
+        self.assertTrue(final['report'] and final['judge_from'])
+
+    def test_a_red_report_holds_without_any_further_call(self):
+        self.reds = {'b'}
+        self.assertIn('1 rows not green: b t red', self.go())
+        self.assertNotIn('megistus.gates', [c[0] for c in self.modelled()])
+        self.assertNotIn('examiner.independent', [c[0] for c in self.modelled()])
+        self.reds = set()
+        self.host = None
+        self.start(settings=dict(code_first=True), workspace=self.workspace, resume=True)
+        before = len(self.modelled())
+        self.host.resume()
+        self.assertTrue(self.host.complete)
+        self.assertNotIn('megistus.lower_code', [c[0] for c in self.modelled()[before:]])
+
+    def test_a_session_held_at_a_judged_gate_switches_over_and_keeps_accepted_steps(self):
+        def fail(op, f, r):
+            if op == 'megistus.test_gate' and f.get('scope') == 'card:c':
+                r.update(G1='FAIL', notes='weak')
+        self.fault = fail
+        self.start()                      # the judged order
+        self.assertIn('set aside', self.attempt())
+        kept = set(self.host.state['accepted'])
+        self.fault = self.report
+        self.start(settings=dict(code_first=True), workspace=self.workspace, resume=True)
+        self.host.resume()
+        self.assertTrue(self.host.complete)
+        self.assertLessEqual(kept, set(self.host.state['accepted']))
+        again = {a for _, _, f, phase in self.frames if phase == 'execute'
+                 for a in [f.get('address')] if a in kept}
+        self.assertEqual(again, set())
+        self.assertEqual([x['judgments'] for x in self.host.state['advisories']], [['G1']])
 
 
 if __name__ == '__main__':

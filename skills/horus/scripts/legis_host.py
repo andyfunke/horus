@@ -13,6 +13,8 @@ ROOT = Path(__file__).resolve().parents[1]
 
 # Limits proposed by the patch plan. Run(settings={...}) overrides any of them.
 SETTINGS = dict(
+    # Code first, run tests: paper gates are advisory, one report judges, only reds cost a model.
+    code_first=True,
     frame_limit_bytes=120_000,
     attempt_limit=3,            # attempts at one position
     repair_limit=3,             # repairs of one feature in a run
@@ -40,6 +42,17 @@ PRODUCERS = ('megistus.code', 'horus.flash', 'horus.wire')
 # Ada still decides wiring, delivery and settle positions, and anything carrying a fault.
 ADA_OPERATORS = ('horus.wire', 'horus.swarm_collect', 'horus.root_join', 'horus.deliver',
                  'horus.partial', 'horus.settle')
+# Code first: after the last code write nothing waits on a decision until the final judgment.
+AFTER_JUDGMENT = ('horus.root_join', 'horus.deliver', 'horus.partial')
+# Positions code first passes by rule, with no dispatch at all.
+ADVISORY = ('megistus.up', 'megistus.down', 'megistus.trace_wire', 'megistus.root',
+            'reaper.inquire')
+# Positions a host does with a script. A frame says so, so no worker is spent on them.
+MECHANICAL = ('chiron.install', 'horus.admit', 'horus.port_contract', 'horus.epochs',
+              'horus.swarm_dispatch', 'horus.swarm_collect', 'horus.epoch_join',
+              'horus.epoch_qualify', 'horus.run_suite', 'horus.settle', 'canary.settle')
+JUDGE_FROM = ('Judge once, from the report and the hash keys. Open a test or a file only for a row '
+              'the report leaves in doubt. Do not reread every test.')
 FAULTS = ('fault', 'branch', 'caller', 'child', 'counterexample', 'repair', 'finding')
 # Context that carries worker results travels by reference.
 BY_REFERENCE = ('gate_failure', 'fault', 'operand', 'finding', 'repair', 'counterexample', 'branch',
@@ -203,6 +216,9 @@ class Run:
             self.binding = dict(self.binding)
             self.binding.setdefault('megistus.gate_repair', dict(self.binding['megistus.test_gate']))
         self.local = threading.local()
+        self.code_first = bool(self.settings['code_first'])
+        if self.code_first:
+            self.judge_before_examiner()
         # Concurrency halves on a provider limit and recovers one slot per clean window.
         self.capacity = self.limit = 1
         self.busy = self.clean = self.waiting = 0
@@ -249,6 +265,7 @@ class Run:
                               frozen={}, suites={}, findings={}, gate_failures=[],
                               case_lists={})
             self.save()
+        self.state.setdefault('advisories', [])
         if resume:
             self.reopen_changed()
         self.state['slices'] = {name: refs for name, (refs, _) in self.packets.items()}
@@ -257,6 +274,69 @@ class Run:
         self.canonical = observer['canonical']
         self.canary = observer['Canary'](
             self.directory, manifest['authority'], manifest['execution'])
+
+    def judge_before_examiner(self):
+        """Code first: the final judgment comes first, so nothing sits between it and the code.
+        Addresses are unchanged, so a running session keeps what it accepted."""
+        nodes = self.execution['nodes']
+        lane = [n for n in nodes if n['job'] == 'Examination' and n['scope'] == 'ROOT']
+        order = [n for n in lane if n['operator'] != 'examiner.independent']
+        final = next(i for i, n in enumerate(order) if n.get('gate') == 'root')
+        order[final + 1:final + 1] = [n for n in lane if n not in order]
+        requires = lane[0]['requires']
+        for n in order:
+            n['requires'], requires = requires, [n['address']]
+        start = nodes.index(lane[0])
+        nodes[start:start + len(lane)] = order
+
+    def by_rule(self, node, context):
+        """Code first: this position is passed without a worker."""
+        if not self.code_first or node['job'] not in self.execution['after'] \
+                or 'caller' in context or 'branch' in context:
+            return False
+        if node.get('gate'):
+            return node['gate'] != 'root'
+        if node['operator'] == 'horus.run_suite':
+            return node['scope'] != 'ROOT'        # every suite runs once, in the central report
+        return node['operator'] in ADVISORY
+
+    def pass_by_rule(self, node, run, revision, outputs):
+        with self.lock:
+            record = self.state.get('gate_repairs', {}).get(run + '/' + node['address'])
+            if record and record['open']:
+                # Notes already bought stay visible; they block nothing.
+                self.state['advisories'].append(dict(
+                    address=node['address'], judgments=record['open']['failed'],
+                    notes=record['open']['notes']))
+                record['open'] = None
+        first = outputs.get(node.get('restart')) or self.state['accepted'].get(node.get('restart'))
+        value = first['value'] if node.get('gate') and first else node['address']
+        if node.get('gate') == 'test' and node['scope'].startswith('card:'):
+            self.freeze(node['scope'][5:], value)
+        return dict(by_rule='code first', evidence='rule: code first', current=True,
+                    output=node['output'], value=value, revision=revision)
+
+    def judge_report(self, frame, result):
+        """The central report: every feature and crossing listed, and every row green."""
+        reference = result.get('report')
+        row = self.record(reference) if self.record and isinstance(reference, str) else None
+        require(isinstance(row, dict) and isinstance(row.get('bytes'), bytes)
+                and hashlib.sha256(row['bytes']).hexdigest() == row.get('sha256'),
+                'unresolved report record')
+        body = json.loads(row['bytes'])
+        rows = body.get('rows')
+        require(isinstance(rows, list) and rows, 'the report lists no test')
+        tested = {r['feature'] for r in rows if r['test'] != 'wiring'}
+        wired = {r['feature'] for r in rows if r['test'] == 'wiring'}
+        missing = sorted(set(self.manifest['cards'] + ['ROOT']) - tested) + sorted(
+            {f"{e['from']}-{e['to']}" for e in self.manifest['crossings']} - wired)
+        require(not missing, 'the report leaves out: ' + ', '.join(missing))
+        bad = [f"{r['feature']} {r['test']} {r['status']}" for r in rows if r['status'] != 'green']
+        require(not bad, f'central report: {len(bad)} rows not green: ' + '; '.join(bad[:8]))
+        require(result.get('actor') and result['actor'] not in self.state['producers'],
+                'the report was not run by an independent runner')
+        with self.lock:
+            self.state['report'] = self.put('report', body)
 
     def text(self, text):
         """Store exact text for a worker to read; returns the file's path."""
@@ -618,6 +698,12 @@ class Run:
         if self.packets:
             frame['slice'] = self.slice_for(node['scope'])
         script = self.book['operators'].get(node['operator'], {}).get('script')
+        central = self.code_first and node['operator'] == 'horus.run_suite' \
+            and node['scope'] == 'ROOT'
+        if central:
+            script = 'report.py'
+        if self.code_first and node['operator'] in MECHANICAL:
+            frame['mechanical'] = True
         if script:
             # By key, from the pinned Legis copy; a changed file is refused here.
             reference, path = self.keys['script'](script, self.scripts)
@@ -642,7 +728,21 @@ class Run:
                 tests = self.state['frozen'][tested]
             frame.update(suite=self.put(tested + '/frozen_tests', tests), blank=False,
                          blank_scope=self.manifest['cards'] if tested == 'ROOT' else [tested])
-        clean = (node.get('job') != 'Wiring' and node['operator'] not in ADA_OPERATORS
+        if central:
+            names = self.manifest['cards'] + ['ROOT']
+            with self.lock:
+                missing = [n for n in names if n not in self.state['frozen']]
+                require(not missing, 'no frozen tests for ' + ', '.join(missing))
+                suites = {n: self.state['frozen'][n] for n in names}
+                advisories = list(self.state['advisories'])
+            frame.update(report=True,
+                         suites={n: self.put(n + '/frozen_tests', t) for n, t in suites.items()},
+                         advisories=self.put(node['address'] + '/advisories', advisories))
+        if self.code_first and node.get('gate') == 'root':
+            require(self.state.get('report'), 'no central report to judge from')
+            frame.update(report=self.state['report'], judge_from=JUDGE_FROM)
+        clean = ((self.code_first or node.get('job') != 'Wiring')
+                 and node['operator'] not in (AFTER_JUDGMENT if self.code_first else ADA_OPERATORS)
                  and not any(k in context for k in FAULTS))
         if clean:
             selection = dict(ticket=frame['ticket'], decision='dispatch', imminent=node['output'],
@@ -681,7 +781,7 @@ class Run:
         require(len(observed)==1, 'recipient skipped instruction')
         if enumerating:
             result = dict(result, value=self.cases(node, result))
-        if node['operator'] == 'horus.run_suite':
+        if node['operator'] == 'horus.run_suite' and not central:
             # The same suite again with the public entry blanked; it has to notice.
             blank = self.invoke(node['recipient'], node['operator'], dict(frame, blank=True), 'blank')
             require(blank.get('output') == node['output'] and blank.get('suite') == result.get('suite'),
@@ -690,6 +790,8 @@ class Run:
         frame.update(selection=selection, observation=observed[0])
         require(not self.canary.observer_gaps, 'missing observation')
         frame['result'] = result
+        if central:
+            self.judge_report(frame, result)      # a red report holds here: no decision to take
         if node['operator'] == 'megistus.gate_repair' or (
                 node.get('gate') and (result.get('edited') or self.failed(frame, result))):
             # A failed gate has one route and a repair is judged by the next gate: no decision to take.
@@ -846,9 +948,9 @@ class Run:
             for k in self.guards['megistus']:
                 if result.get(k) == 'PASS':    # a carried one was checked when it passed
                     self.receipt(records.get(k), frame, 'gate', k)
-        if op in PRODUCERS:
+        if self.produces(op):
             require(result.get('actor'), 'unnamed producer')
-        if op == 'horus.run_suite':
+        if op == 'horus.run_suite' and not (self.code_first and frame.get('scope') == 'ROOT'):
             self.judge_suite(frame, result)
         if op == 'examiner.independent':
             require(result.get('independent_witness'), 'missing independent examiner')
@@ -864,6 +966,10 @@ class Run:
             self.receipt(result['recipient_effect'], frame, 'effect')
         if op != 'horus.flash':
             require(result.get('revision') == frame['revision'], 'stale effect')
+
+    def produces(self, op):
+        """Who wrote the product; a judge, runner or examiner must be someone else."""
+        return op in PRODUCERS or (self.code_first and op == 'megistus.lower_code')
 
     def retire(self, frame, result, action):
         with self.lock:
@@ -975,6 +1081,9 @@ class Run:
         Returns the gate that passed. At the cap the lane is set aside with its open notes.
         """
         record = self.gate_record(run, node)
+        record['final'] = node.get('gate') == 'root'
+        limit = 0 if self.code_first and node.get('gate') == 'root' else \
+            self.settings['gate_repair_limit']
         if result is not None:
             self.fail_gate(record, node, frame, result)
         fix = dict({k: v for k, v in node.items() if k not in ('gate', 'restart')},
@@ -989,12 +1098,12 @@ class Run:
             wanted = [] if again_only else [k for k in state['failed'] if k not in gaps]
             require(again_only or not state['failed'] or wanted,
                     'set aside: specification gap for the owner: ' + str(state['gaps'])[:600])
-            if not again_only and record['rounds'] >= self.settings['gate_repair_limit'] \
+            if not again_only and record['rounds'] >= limit \
                     and frame is not None:
                 # Ada sees what is being set aside. No decision of hers can pass a failed gate.
                 self.invoke('lovelace', 'ada.checkpoint', frame, 'review')
                 self.retire(frame, result, 'set aside')
-            require(again_only or record['rounds'] < self.settings['gate_repair_limit'],
+            require(again_only or record['rounds'] < limit,
                     f"set aside: {node['address']} still fails {', '.join(state['failed']) or 'read-only'}"
                     f" after {record['rounds']} repairs; open notes: {str(state['notes'])[:600]}")
             with self.lock:
@@ -1102,6 +1211,14 @@ class Run:
                 inputs = {p:outputs[p] if p in outputs else self.state['accepted'][p]
                           for p in n['requires']
                           if n['scope'] != 'CUT' or p in outputs or p in self.state['accepted']}
+            if self.by_rule(n, context):
+                outputs[n['address']] = self.pass_by_rule(n, run, revision, outputs)
+                pos += 1
+                if saved is not None:
+                    with self.lock:
+                        self.state['saved'][saved] = dict(outputs)
+                        self.save()
+                continue
             if op == 'horus.flash':
                 require(context.get('finding',{}).get('grant'), 'no grant')
             open_gate = self.gate_record(run, n)['open'] if n.get('gate') else None
@@ -1170,14 +1287,14 @@ class Run:
                 if op == 'megistus.root_integration_testgen':
                     with self.lock:
                         self.state['frozen']['ROOT'] = result['value']
-                if op == 'horus.run_suite':
+                if op == 'horus.run_suite' and not (self.code_first and n['scope'] == 'ROOT'):
                     # The run's own output is the Canary record.
                     record = dict(kind='suite', ticket=frame['ticket'], revision=frame['revision'],
                                   actor=result['actor'], suite=result['suite'],
                                   cases=result['cases'], blank=result['blank_cases'])
                     with self.lock:
                         self.state['suites'][n['scope']] = self.put(n['address'] + '/suite', record)
-                if op in PRODUCERS:
+                if self.produces(op):
                     with self.lock:
                         if result['actor'] not in self.state['producers']:
                             self.state['producers'].append(result['actor'])
@@ -1231,7 +1348,9 @@ class Run:
                     continue
                 del self.state['deferred'][key]
             for record in self.state.get('gate_repairs', {}).values():
-                if record['open'] and record['rounds'] >= self.settings['gate_repair_limit']:
+                final = self.code_first and record.get('final')
+                if record['open'] and record['rounds'] >= (
+                        0 if final else self.settings['gate_repair_limit']):
                     record['recheck'] = True
             self.state['partial'] = None
             self.save()
@@ -1399,6 +1518,12 @@ class Run:
         frame = dict(ticket=uuid4().hex, address=job, run=run, revision=revision,
                      attempt=1, identity=self.execution['identity'], output='admission',
                      results=results, residuals=residuals, no_enumeration=NO_ENUMERATION)
+        if self.code_first:
+            with self.lock:
+                self.state['jobs'][job] = dict(decision='accept', current=True,
+                                               evidence='rule: code first', residuals=residuals)
+                self.save()
+            return
         self.local.lane, self.local.address = job + '/admission', job
         try:
             admission = self.invoke('lovelace','ada.checkpoint',frame,'admit')
