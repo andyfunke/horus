@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from uuid import uuid4
@@ -15,6 +16,7 @@ SETTINGS = dict(
     frame_limit_bytes=120_000,
     attempt_limit=3,            # attempts at one position
     repair_limit=3,             # repairs of one feature in a run
+    stall_seconds=30,           # silence during inference; None where tokens cannot be observed
 )
 # Calls held back from a spent allowance so the partial package can still ship.
 CLOSING = ('ada.checkpoint', 'horus.partial', 'ada.checkpoint')
@@ -27,6 +29,10 @@ BY_REFERENCE = ('fault', 'operand', 'finding', 'repair', 'counterexample', 'bran
 
 class Hold(RuntimeError):
     """Keep this occurrence open for evidence or reconciliation."""
+
+
+class Uncertain(Hold):
+    """The effect of a send is unknown: reconcile its ticket before any resend."""
 
 
 class Stale(Hold):
@@ -76,7 +82,7 @@ def module(path):
 
 class Run:
     def __init__(self, directory, manifest, workspace, act, *, resume=False, reconcile=None,
-                 settings=None, binding=None, record=None):
+                 settings=None, binding=None, record=None, tools=None):
         self.entries = installed(directory)
         self.entries['horus'] = str(ROOT / ('SKILL.md' if (ROOT/'SKILL.md').exists() else 'PROCEDURE.md'))
         root = Path(directory)
@@ -90,6 +96,7 @@ class Run:
         self.reconcile = reconcile
         self.binding = binding or {}
         self.record = record
+        self.tools = tools
         self.settings = dict(SETTINGS, **(settings or {}))
         self.local = threading.local()
         self.lock = threading.RLock()
@@ -198,6 +205,54 @@ class Run:
                 self.state['spend']['tokens'] += used - row['charged']
                 row.update(usage={k: usage[k] for k in ('input', 'output')}, charged=used)
 
+    def permit(self, actor, op):
+        """A worker holding more tools than its step declares is refused before dispatch."""
+        allowed = self.binding.get(op, {}).get('tools')
+        if self.tools is None:
+            require(allowed is None, 'tool grant cannot be verified for ' + op)
+            return
+        extra = sorted(set(self.tools(actor, op)) - set(allowed or ()))
+        require(not extra, f'worker for {op} has undeclared tools: ' + ', '.join(extra))
+
+    def dispatch(self, actor, op, request):
+        """Run the worker where it can be abandoned. A late reply is ignored.
+
+        Silence for stall_seconds during inference marks a stall. A worker that reports
+        request['activity']('tool') is running a tool or test, bounded by the
+        operator's declared deadline instead.
+        """
+        limit = self.settings['stall_seconds']
+        deadline = self.binding.get(op, {}).get('deadline')
+        if limit is None and deadline is None:
+            return self.act(actor, op, request)
+        state = dict(last=time.monotonic(), tool=None)
+        done, outcome = threading.Event(), {}
+
+        def activity(kind='token'):
+            state['last'] = time.monotonic()
+            state['tool'] = (state['tool'] or state['last']) if kind == 'tool' else None
+
+        def run():
+            try:
+                outcome['reply'] = self.act(actor, op, request)
+            except BaseException as error:
+                outcome['error'] = error
+            done.set()
+
+        request['activity'] = activity
+        threading.Thread(target=run, daemon=True).start()
+        step = min(v for v in (limit, deadline, 1) if v is not None) / 10
+        while not done.wait(step):
+            now = time.monotonic()
+            if deadline is not None and state['tool'] is not None:
+                if now - state['tool'] > deadline:
+                    raise Uncertain('stalled: deadline passed in ' + op)
+            elif limit is not None and now - state['last'] > limit:
+                raise Uncertain('stalled: no tokens from ' + op)
+        if 'error' in outcome:
+            raise outcome['error']
+        return outcome['reply']
+
     def invoke(self, actor, op, frame, phase):
         request = dict(frame, phase=phase, procedure=self.entries.get(actor, actor),
                        read_reference=lambda reference: self.read(reference))
@@ -205,6 +260,7 @@ class Run:
                               sort_keys=True).encode())
         require(size <= self.settings['frame_limit_bytes'],
                 f'oversize handoff: {op} {phase} frame is {size} bytes')
+        self.permit(actor, op)
         with self.lock:
             row = self.reserve(actor, op, frame, phase)
             self.state['active'][frame['ticket']] = dict(
@@ -212,8 +268,8 @@ class Run:
                 recipient=actor, operator=op, phase=phase, revision=frame['revision'],
                 lane=getattr(self.local, 'lane', None))
             self.save()
-        reply = self.act(actor, op, {k: v if callable(v) else copy.deepcopy(v)
-                                     for k, v in request.items()})
+        reply = self.dispatch(actor, op, {k: v if callable(v) else copy.deepcopy(v)
+                                          for k, v in request.items()})
         self.settle_usage(row, reply)
         require(isinstance(reply, dict) and reply.get('ticket') == frame['ticket']
                 and reply.get('evidence') and reply.get('consumed') is True,
@@ -601,7 +657,7 @@ class Run:
                 self.discard(key)
                 self.save()
         except Hold as error:
-            self.defer(key, self.local.address, str(error), False)
+            self.defer(key, self.local.address, str(error), isinstance(error, Uncertain))
         else:
             with self.lock:
                 if self.outdated(self.local.reads):
@@ -652,7 +708,7 @@ class Run:
             require(admission.get('decision')=='accept' and admission.get('current') is True,
                     'Ada withheld job')
         except Hold as error:
-            self.defer(job + '/admission', job, str(error), False)
+            self.defer(job + '/admission', job, str(error), isinstance(error, Uncertain))
         else:
             with self.lock:
                 self.state['jobs'][job] = admission

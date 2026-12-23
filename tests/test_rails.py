@@ -1,6 +1,7 @@
 """One check per rail. Run with PATRONS pointing at the verified dependency directory."""
 import json
 import threading
+import time
 import unittest
 
 from stub_host import Stub, Hold, legis_host, manifest, declared
@@ -264,6 +265,43 @@ class RepairReturn(Stub):
         builds = [c for c in self.executed('card:b', 'megistus.code')]
         self.assertEqual(len(builds), 2, 'stale lane was not rerun')
         self.assertEqual(self.host.state['reads'][builds[-1][3].rsplit('/', 1)[0]], {'a': 'v1.r'})
+
+
+class WorkerBinding(Stub):
+    def test_extra_tool_is_refused_before_dispatch(self):
+        def tools(actor, op):
+            return ['read', 'shell'] if op == 'megistus.code' else ['read']
+        self.start(binding=declared(tools=['read']), tools=tools)
+        self.assertIn('undeclared tools: shell', self.attempt())
+        self.assertFalse(self.executed(op='megistus.code'))
+
+    def test_silent_worker_is_marked_stalled_and_not_resent(self):
+        release = threading.Event()
+        self.addCleanup(release.set)
+
+        def silent(op, f, r):
+            if op == 'megistus.code' and f['phase'] == 'execute' and f['scope'] == 'card:a':
+                release.wait(3)
+        self.fault = silent
+        self.start(settings=dict(stall_seconds=0.3))
+        self.assertIn('stalled', self.attempt(capacity=3))
+        self.assertTrue(self.complete_lane('card:c'))
+        sent = len(self.executed('card:a', 'megistus.code'))
+        self.fault = None
+        self.start(workspace=self.workspace, resume=True, settings=dict(stall_seconds=0.3))
+        with self.assertRaisesRegex(Hold, 'stalled'):
+            self.host.resume()
+        self.assertEqual(len(self.executed('card:a', 'megistus.code')), sent, 'resent blindly')
+
+    def test_token_activity_keeps_a_long_step_alive(self):
+        def busy(op, f, r):
+            if op == 'megistus.code' and f['phase'] == 'execute' and f['scope'] == 'card:a':
+                for _ in range(8):
+                    time.sleep(0.1)
+                    f.get('activity', lambda: None)()
+        self.fault = busy
+        self.start(settings=dict(stall_seconds=0.4))
+        self.assertEqual(self.attempt(), '')
 
 
 if __name__ == '__main__':
