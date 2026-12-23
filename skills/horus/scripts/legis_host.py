@@ -51,6 +51,12 @@ ADVISORY = ('megistus.up', 'megistus.down', 'megistus.trace_wire', 'megistus.roo
 MECHANICAL = ('chiron.install', 'horus.admit', 'horus.port_contract', 'horus.epochs',
               'horus.swarm_dispatch', 'horus.swarm_collect', 'horus.epoch_join',
               'horus.epoch_qualify', 'horus.run_suite', 'horus.settle', 'canary.settle')
+FILES = 'Reply `files`: the absolute path of every file you wrote or changed. They are hashed.'
+# Positions that change files: the reply names them in `files`, or the step does not settle.
+WRITERS = ('megistus.testgen', 'megistus.root_integration_testgen',
+           'megistus.lower_code')
+# These name what they changed, which may be nothing.
+EDITORS = ('horus.wire', 'megistus.gate_repair', 'horus.flash')
 JUDGE_FROM = ('Judge once, from the report and the hash keys. Open a test or a file only for a row '
               'the report leaves in doubt. Do not reread every test.')
 FAULTS = ('fault', 'branch', 'caller', 'child', 'counterexample', 'repair', 'finding')
@@ -272,6 +278,15 @@ class Run:
                               case_lists={})
             self.save()
         self.state.setdefault('advisories', [])
+        self.state.setdefault('ast', {})
+        self.state.setdefault('owned', {})     # path -> who last wrote it, and the bytes it left
+        self.nodes = self.keys['Store'](self.directory/'ast')
+        if 'spec' not in self.state['ast']:
+            source = sorted({r for refs, _ in self.packets.values() for r in refs}) or [
+                self.value_key('manifest', self.manifest)]
+            self.state['ast']['spec'] = self.node_put(dict(
+                op='spec', step='spec', to=None, scope=None, status='settled',
+                **{'in': []}, out=source, **{'from': []}))
         if resume:
             self.reopen_changed()
         self.state['slices'] = {name: refs for name, (refs, _) in self.packets.items()}
@@ -282,6 +297,153 @@ class Run:
         self.canonical = observer['canonical']
         self.canary = observer['Canary'](
             self.directory, manifest['authority'], manifest['execution'])
+
+    # The AST: one node per step that transforms something, keyed through Supergit and held in
+    # Legis's store. History is read by walking these hashes; nothing else repeats them.
+
+    def mint(self, kind, name):
+        if not hasattr(self, 'hashing'):
+            self.hashing = self.keys['supergit']()
+        return self.hashing.mint('sg', kind, hashlib.sha256(name.encode()).hexdigest()[:32])['key']
+
+    def value_key(self, name, value):
+        raw = json.dumps(value, sort_keys=True, default=str).encode()
+        return self.mint('value', name) + '@' + hashlib.sha256(raw).hexdigest()
+
+    def file_key(self, path, sha):
+        return self.mint('file', path) + '@' + (sha or '0' * 64)
+
+    def node_put(self, node):
+        try:
+            text = json.dumps(dict(node, sg='node'), sort_keys=True)
+            return self.nodes.put('sg', 'ast', self.mint('step', node['step']).split(':')[1], text)
+        except (OSError, ValueError, LookupError) as error:
+            raise Hold(f"cannot record {node['step']}: {error}") from None
+
+    @staticmethod
+    def file_sha(path):
+        try:
+            return hashlib.sha256(Path(path).read_bytes()).hexdigest()
+        except (FileNotFoundError, IsADirectoryError, NotADirectoryError):
+            return None
+
+    def named_files(self, op, result):
+        """path -> sha of the files a reply says it wrote, hashed here."""
+        files = result.get('files')
+        if op in WRITERS or op in EDITORS:
+            require(isinstance(files, list) and (files or op in EDITORS),
+                    f'{op}: the reply names no files, so its output cannot be recorded')
+        if not isinstance(files, (list, dict)):
+            return {}
+        found = {}
+        for path in files:
+            require(isinstance(path, str) and os.path.isabs(path), f'{op}: not a file path: {path}')
+            found[path] = self.file_sha(path)
+            require(found[path], f'{op}: cannot record missing file {path}')
+        return found
+
+    def parents(self, run, steps):
+        latest = {}
+        for key, ref in self.state['ast'].items():
+            step, _, attempt = key.rpartition('#')
+            if step and (step not in latest or int(attempt) > latest[step][0]):
+                latest[step] = (int(attempt), key, ref)
+        latest = {step: found[1:] for step, found in latest.items()}
+        found = []
+        for address in steps:
+            match = None
+            for root in (run, self.manifest['execution']):
+                wanted = root + '/' + address
+                within = sorted(k for k in latest if k.startswith(wanted + '/')
+                                and not k.endswith('/repair'))
+                match = latest.get(wanted) or (latest[within[-1]] if within else None)
+                if match:
+                    break
+            key, ref = match or (run + '/' + address, None)
+            found.append(dict(step=key, node=ref))
+        return found or [dict(step='spec', node=self.state['ast']['spec'])]
+
+    def record_step(self, frame, result, status='settled', edits=(), judged=None):
+        """One node for a step that settled or failed. Raises Hold when it cannot be recorded."""
+        step = f"{frame['run']}/{frame['address']}#{frame.get('attempt', 0)}"
+        steps = list(frame.get('requires') or ())
+        steps += [a for a in frame.get('admitted_inputs') or {} if a not in steps
+                  and not a.startswith('repair/')]
+        if frame.get('operator') == 'megistus.gate_repair':
+            steps.append(frame['address'].removesuffix('/repair'))
+        slices = (frame.get('slice') or {}).get('keys') or []
+        with self.lock:
+            node = dict(op=frame['operator'], step=step, to=frame.get('recipient'),
+                        scope=frame.get('scope'), status=status, **{'from': self.parents(
+                            frame['run'], steps)})
+            inputs, outputs, paths, tampered = list(slices), [], {}, []
+            if 'value' in result:
+                outputs.append(self.value_key(frame['address'], result['value']))
+            if judged:
+                before, after = judged
+                for path in sorted(before):
+                    name = self.file_key(path, before[path])
+                    inputs.append(name)
+                    outputs.append(self.file_key(path, after.get(path)))
+                    paths[name.split('@')[0]] = path
+                    owner = self.state['owned'].get(path, {})
+                    if after.get(path) != before[path] or owner.get('sha') != before[path]:
+                        tampered.append(dict(key=name.split('@')[0], path=path,
+                                             owner_step=owner.get('step')))
+                node['tampered'] = tampered
+            written = self.named_files(frame['operator'], result) if not judged else {}
+            for path, sha in written.items():
+                old = self.state['owned'].get(path)
+                if old:
+                    inputs.append(self.file_key(path, old['sha']))
+                    if not any(p['step'] == old['step'] for p in node['from']) \
+                            and old['step'] != step:
+                        node['from'].append(dict(step=old['step'], node=self.state['ast'].get(
+                            old['step'])))
+                name = self.file_key(path, sha)
+                outputs.append(name)
+                paths[name.split('@')[0]] = path
+            node.update({'in': inputs}, out=outputs, paths=paths)
+            ref = self.node_put(node)
+            self.state['ast'][step] = ref
+            for path, sha in written.items():
+                self.state['owned'][path] = dict(sha=sha, step=step, scope=frame.get('scope'))
+            self.save()
+
+    def record_report(self, frame, body):
+        """Heals and test corrections the report made, one node each, then the files it ran."""
+        step = f"{frame['run']}/{frame['address']}#{frame.get('attempt', 0)}"
+        with self.lock:
+            for number, edit in enumerate(body.get('edits') or []):
+                path, old = edit['file'], self.state['owned'].get(edit['file'])
+                name = f'{step}/edit-{number}'
+                before = self.file_key(path, edit['before'])
+                after = self.file_key(path, edit['after'])
+                parent = [dict(step=old['step'], node=self.state['ast'].get(old['step']))] if old \
+                    else [dict(step='spec', node=self.state['ast']['spec'])]
+                self.state['ast'][name] = self.node_put(dict(
+                    op=edit['op'], step=name, to=edit.get('by'), scope=edit.get('feature'),
+                    status='settled', paths={before.split('@')[0]: path},
+                    **{'in': [before], 'from': parent}, out=[after]))
+                self.state['owned'][path] = dict(sha=edit['after'], step=name,
+                                                 scope='card:' + str(edit.get('feature')))
+            for path in body.get('files') or []:
+                if path not in self.state['owned'] and self.file_sha(path):
+                    self.state['owned'][path] = dict(sha=self.file_sha(path), step=step,
+                                                     scope='ROOT')
+            self.save()
+
+    def judged_files(self, frame):
+        """The recorded files a gate judges, hashed now. The final gate judges them all."""
+        scope, every = frame.get('scope', ''), frame.get('gate') == 'root'
+        kind, _, name = scope.partition(':')
+        scopes = {scope}
+        if kind == 'edge':
+            edge = next(e for e in self.manifest['crossings'] if e['id'] == name)
+            scopes |= {'card:' + edge['from'], 'card:' + edge['to']}
+        with self.lock:
+            paths = [p for p, o in self.state['owned'].items() if every or o['scope'] in scopes]
+        return {p: self.file_sha(p) for p in paths}
 
     def judge_before_examiner(self):
         """Code first: the final judgment comes first, so nothing sits between it and the code.
@@ -340,6 +502,7 @@ class Run:
             # Raised whether or not the report is green; the session keeps them for the owner.
             self.state['canaries'] = body.get('canaries') or []
             self.save()
+        self.record_report(frame, body)       # heals happened even when the report is still red
         tested = {r['feature'] for r in rows if r['test'] != 'wiring'}
         wired = {r['feature'] for r in rows if r['test'] == 'wiring'}
         missing = sorted(set(self.manifest['cards'] + ['ROOT']) - tested) + sorted(
@@ -723,6 +886,8 @@ class Run:
             frame['mechanical'] = True
         if central and (self.directory/'audits').is_dir():
             frame['rulings'] = str(self.directory/'audits')     # report.py --rulings
+        if node['operator'] in WRITERS + EDITORS:
+            frame['report_files'] = FILES
         if script:
             # By key, from the pinned Legis copy; a changed file is refused here.
             reference, path = self.keys['script'](script, self.scripts)
@@ -791,10 +956,18 @@ class Run:
 
         frame['read_instruction'] = read_instruction
         judged = self.judged(frame) if node.get('gate') else None
+        before = self.judged_files(frame) if node.get('gate') else None
         result = self.invoke(node['recipient'], node['operator'], frame, 'execute')
         if node.get('gate'):
+            # Hashed here, whatever the host passes and whatever the judge answered.
+            after = {p: self.file_sha(p) for p in before}
+            with self.lock:
+                owners = {p: dict(self.state['owned'][p]) for p in before}
+            tampered = [dict(path=p, owner_step=owners[p]['step']) for p in sorted(before)
+                        if after[p] != before[p] or before[p] != owners[p]['sha']]
             result = dict(result, edited=bool(result.get('edited') or result.get('changed'))
-                          or self.judged(frame) != judged)
+                          or bool(tampered) or self.judged(frame) != judged, tampered=tampered)
+            frame['judged_files'] = (before, after)
         require(result.get('output') == node['output'] and 'value' in result, 'wrong output')
         del frame['read_instruction']
         require(len(observed)==1, 'recipient skipped instruction')
@@ -1044,6 +1217,7 @@ class Run:
             kept = {k: record.get(k) for k in (
                 'repair_allowed', 'open', 'next_action', 'recipient', 'missing', 'quoted',
                 'refused', 'dependent_claims_to_reopen', 'hold', 'live')}
+            self.record_ruling(lanes, record)
             for lane in lanes:
                 name = lane.rpartition(':')[2]
                 self.state.setdefault('rulings', {})[lane] = dict(
@@ -1060,6 +1234,15 @@ class Run:
                              for a in record.get('dependent_claims_to_reopen') or []}:
                     self.discard(lane)
             self.save()
+
+    def record_ruling(self, lanes, record):
+        """Her ruling is a node like any step, read from the stopped step it rules on."""
+        held = (self.state['deferred'].get(lanes[0]) or {}).get('address')
+        number = len(self.state.get('mail', []))
+        self.record_step(dict(
+            run=self.manifest['execution'], address=f'Audit/{lanes[0]}', attempt=number + 1,
+            operator='ariadne.rule', recipient=record.get('recipient'), scope=lanes[0],
+            requires=[held] if held else []), dict(value=record))
 
     def decide(self, lane, repair, why):
         """The owner's answer to a ruling that is still open."""
@@ -1193,7 +1376,14 @@ class Run:
     def keep_failure(self, record, node, frame, result):
         """Store a failed or void verdict with its notes, so it survives a stop."""
         failed, carried = [], dict((record['open'] or {}).get('carried') or {})
-        if result.get('edited'):
+        notes = result.get('notes')
+        self.record_step(frame, result, status='failed', judged=frame.get('judged_files'))
+        if result.get('tampered'):
+            # The defect goes to the file's owner: repaired by someone other than the judge.
+            carried, failed = {}, ['read-only']
+            notes = ('a gate changed, or found changed, files it only judges; restore them: '
+                     + json.dumps(result['tampered']))
+        elif result.get('edited'):
             carried = {}                        # a judge that edited proves nothing
         else:
             failed = self.failed(frame, result)
@@ -1209,7 +1399,7 @@ class Run:
                         failed.append(k)        # a pass with no record behind it
         with self.lock:
             record['open'] = dict(failed=failed, carried=carried, edited=bool(result.get('edited')),
-                                  notes=result.get('notes'), judge=result.get('actor'),
+                                  notes=notes, judge=result.get('actor'),
                                   gaps=result.get('spec_gaps') or [])
             self.state['gate_failures'].append(dict(address=node['address'], gates=failed,
                                                     edited=bool(result.get('edited'))))
@@ -1276,6 +1466,15 @@ class Run:
                 after = self.judged(dict(made, gate=node['gate']))
                 mark = hashlib.sha256(json.dumps(timeless(
                     [after, reply.get('value'), reply.get('changed')]), sort_keys=True).encode()).hexdigest()
+                if state['failed'] == ['read-only']:
+                    with self.lock:
+                        lost = [p for p, o in self.state['owned'].items()
+                                if self.file_sha(p) != o['sha']
+                                and p not in (reply.get('files') or [])]
+                    if lost:
+                        self.note(f"{node['address']}: repair left changed files unowned: {lost}")
+                        continue
+                self.record_step(made, reply)
                 if mark in record['seen']:
                     self.note(f"{node['address']}: repeated repair dropped")
                     continue
@@ -1367,6 +1566,8 @@ class Run:
                           if n['scope'] != 'CUT' or p in outputs or p in self.state['accepted']}
             if self.by_rule(n, context):
                 outputs[n['address']] = self.pass_by_rule(n, run, revision, outputs)
+                self.record_step(dict(n, run=run, attempt=0, operator=n['operator']),
+                                 outputs[n['address']] | {'files': []})
                 pos += 1
                 if saved is not None:
                     with self.lock:
@@ -1436,6 +1637,7 @@ class Run:
                     outputs.pop(old['address'],None)
             elif action == 'accept':
                 self.accept(frame,result)
+                self.record_step(frame, result, judged=frame.get('judged_files'))
                 if op == 'megistus.test_gate' and n['scope'].startswith('card:'):
                     self.freeze(n['scope'][5:], result['value'])
                 if op == 'megistus.root_integration_testgen':
