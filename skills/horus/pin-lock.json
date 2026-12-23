@@ -37,12 +37,12 @@
       "repo": "https://github.com/andyfunke/janus"
     },
     "legis": {
-      "commit": "dc9473afff37e0b40a49730bec4bd9cc5ed9b553",
+      "commit": "ce55aed066b759d488a72d6887a7b385185ac937",
       "files": {
         "SKILL.md": {
           "bytes": 2076,
           "git_blob": "1bf7068f0bacb39e326afc30dbf5f798df2dced9",
-          "git_commit": "dc9473afff37e0b40a49730bec4bd9cc5ed9b553",
+          "git_commit": "ce55aed066b759d488a72d6887a7b385185ac937",
           "repo": "Legis",
           "sha256": "b12df3e89f66d4336d371f1423de2327c2ea242411f1fedfe4757b1bb8381d20",
           "source_path": "skills/legis/SKILL.md"
@@ -50,7 +50,7 @@
         "references/Legis.json": {
           "bytes": 9518,
           "git_blob": "c345a123ae3863c182da4579efa418c13960d5cc",
-          "git_commit": "dc9473afff37e0b40a49730bec4bd9cc5ed9b553",
+          "git_commit": "ce55aed066b759d488a72d6887a7b385185ac937",
           "repo": "Legis",
           "sha256": "aa6995d30ee35f732c0588b3e97411c93998d72925c3cd7aef3fb8fb89892f99",
           "source_path": "skills/legis/references/Legis.json"
@@ -58,7 +58,7 @@
         "references/PROCEDURE.md": {
           "bytes": 4206,
           "git_blob": "4c1c582a8e6639b37cacb4558d9a4df4777dd168",
-          "git_commit": "dc9473afff37e0b40a49730bec4bd9cc5ed9b553",
+          "git_commit": "ce55aed066b759d488a72d6887a7b385185ac937",
           "repo": "Legis",
           "sha256": "4bf8152970d18be51752f2cf60ef11c11e41956a8aedfb28927b721dcfd11346",
           "source_path": "skills/legis/references/PROCEDURE.md"
@@ -66,7 +66,7 @@
         "references/components.md": {
           "bytes": 2557,
           "git_blob": "fea347b0de5be675c22e423d5f0caf0dcff027b1",
-          "git_commit": "dc9473afff37e0b40a49730bec4bd9cc5ed9b553",
+          "git_commit": "ce55aed066b759d488a72d6887a7b385185ac937",
           "repo": "Legis",
           "sha256": "eba041e04555e97c70f3b7f6bea3c25d604165526b42205d95734d4bf31ae472",
           "source_path": "skills/legis/references/components.md"
@@ -74,10 +74,26 @@
         "scripts/legis.py": {
           "bytes": 4881,
           "git_blob": "207a3f54f2e8b0e9954a9046decc9419830ada8a",
-          "git_commit": "dc9473afff37e0b40a49730bec4bd9cc5ed9b553",
+          "git_commit": "ce55aed066b759d488a72d6887a7b385185ac937",
           "repo": "Legis",
           "sha256": "bcb42f937d4f7db61c6af54524decd5d4504e71e3dc9cbd227da38035ea5f9f1",
           "source_path": "skills/legis/scripts/legis.py"
+        },
+        "scripts/keys.py": {
+          "bytes": 2480,
+          "git_blob": "bf36f8f0d9836996f38ce3d50a86be268ac043e9",
+          "git_commit": "ce55aed066b759d488a72d6887a7b385185ac937",
+          "repo": "Legis",
+          "sha256": "15b7f3fdf85bd7a85eafb8643d0c0a804507b7832088a99a1dde8d3a18c4a6ff",
+          "source_path": "skills/legis/scripts/keys.py"
+        },
+        "scripts/slices.py": {
+          "bytes": 12343,
+          "git_blob": "7d6f1a155899cd669e5be2b3a5b73576b3faa023",
+          "git_commit": "ce55aed066b759d488a72d6887a7b385185ac937",
+          "repo": "Legis",
+          "sha256": "6da0ad2732dc0c88eaf7c3954d28545e38185fde790ade1134497e42dc3e9e21",
+          "source_path": "skills/legis/scripts/slices.py"
         }
       },
       "repo": "https://github.com/andyfunke/Legis"

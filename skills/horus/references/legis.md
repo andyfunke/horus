@@ -41,6 +41,8 @@ Run(patrons_dir, manifest, session_dir, act, record=..., tools=..., binding=...,
 
 **Frames.** Payloads arrive as {address, sha256} references: frame['read_reference'](reference) opens one.
 
+**Slices.** Before dispatch, run Legis `slices.py admit SPEC STORE NAMESPACE` with `SUPERGIT` naming Supergit's `hashing.py`. It exits 1 on a gap (a missing rule, type, port, rubric or epoch row); dispatch nothing until the specification is fixed. Give the folder to the run as `slices` (`--slices` on the Chiron command line). Each frame then carries `slice` (`key@revision` references and the file holding just those pieces) and `doctrine` references, and `procedure` names a file cut to that operator. Hand the worker those files and never the specification. After a specification edit, admit into a new folder and resume with it: only lanes whose pieces changed run again.
+
 **No other enumeration.** Every other step's frame carries `no_enumeration`; pass that line to the worker. Some pinned Patron procedures (Reaper step 5 among them) still call Hecate, and this line overrides them. Nothing checks that a worker obeyed.
 
 **Enumeration.** hecate.enumerate gets one entry and nothing else: frame['entry'], case_limit and case_bytes. Give that worker only that feature's specification slice. Its value is the name of a record holding a tree: {title, children: [...]} down to leaves {title, spec}, where spec names the specification line; {title, cut: true} marks a branch the worker did not finish. Horus keeps at most case_limit (40) leaves and case_bytes (8,000) bytes, marks what it drops as cut, and does not ask again. A leaf without a spec line holds the feature. Testgen receives a reference to the kept tree.

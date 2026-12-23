@@ -1,5 +1,7 @@
 """One check per rail. Run with PATRONS pointing at the verified dependency directory."""
 import json
+import os
+from pathlib import Path
 import threading
 import time
 import unittest
@@ -454,6 +456,55 @@ class NoOtherEnumeration(Stub):
         self.assertTrue(any(f['operator'] == 'reaper.inquire' for f in other))
         self.assertTrue(all('Triple Hecate' in f['no_enumeration'] for f in other))
         self.assertFalse(any('no_enumeration' in f for op, f in seen if op == 'hecate.enumerate'))
+
+
+def toy_spec(cards, edges, b_note='Let it rest.'):
+    rows = ''.join(f'| {c} | none ~ in ~ make ~ P{c} |\n' for c in cards)
+    ports = ''.join(f'| P{c} | {c} | `make(): void` |\n' for c in cards)
+    use = ''.join(f'| {b} | {a} | P{a} |\n' for a, b in edges)
+    own = ''.join(f'| {c} | src/{c}/ | R01 |\n' for c in cards)
+    notes = ''.join(f'| note-{c} | {b_note if c == "b" else "Fine."} | {c} |\n' for c in cards)
+    return ('# Toy\n\nR01 • Order • all epochs. Keep order.\n\n'
+            '### Epoch table\n\n| Epoch | Contract |\n|---|---|\n' + rows +
+            '\n### Typed ports\n\n| Port | Producer | Operations |\n|---|---|---|\n' + ports +
+            '\n### Interface use\n\n| Consumer | Producer | Port |\n|---|---|---|\n' + use +
+            '\n### Ownership\n\n| Epoch | Path | Rules |\n|---|---|---|\n' + own +
+            '\n### Bounds\n\n| Quantity | Value | Epochs |\n|---|---|---|\n' + notes)
+
+
+class Slices(Stub):
+    def admit(self, name, **spec):
+        folder = Path(self.temp.name)/name
+        plan = manifest()
+        edges = [(e['from'], e['to']) for e in plan['crossings']]
+        text = toy_spec(plan['cards'], edges, **spec)
+        slicer = legis_host.module(Path(os.environ['PATRONS'])/'legis/scripts/slices.py')
+        self.assertEqual(slicer['admit'](text, folder, 'toy', required=plan['cards'])['gaps'], [])
+        return folder, text
+
+    def test_each_worker_holds_its_own_pieces_and_an_edit_reopens_only_their_users(self):
+        frames = []
+        self.fault = lambda op, f, r: frames.append(f) if f['phase'] == 'execute' else None
+        first, text = self.admit('one')
+        workspace = Path(self.temp.name)/'session'
+        self.start(workspace=workspace, slices=first)
+        self.assertEqual(self.attempt(), '')
+        for f in frames:
+            body = Path(f['slice']['path']).read_text()
+            self.assertLess(len(body), len(text))
+            self.assertTrue(all('@' in key for key in f['slice']['keys']))
+            self.assertNotEqual(Path(f['procedure']).name, 'PROCEDURE.md')
+            if f.get('scope') == 'card:a':
+                self.assertIn('| a | src/a/', body)
+                self.assertNotIn('src/c/', body)
+        second, _ = self.admit('two', b_note='Let it rest twice.')
+        self.calls.clear()
+        self.start(workspace=workspace, slices=second, resume=True)
+        self.host.resume(4)
+        self.assertTrue(self.executed('card:b'))
+        self.assertFalse(self.executed('card:a'))
+        self.assertFalse(self.executed('card:c'))
+        self.assertTrue(self.host.complete)
 
 
 class Enumeration(Stub):

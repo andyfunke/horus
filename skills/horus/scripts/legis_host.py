@@ -161,7 +161,7 @@ class Run:
     RateLimit = RateLimit
 
     def __init__(self, directory, manifest, workspace, act, *, resume=False, reconcile=None,
-                 settings=None, binding=None, record=None, tools=None):
+                 settings=None, binding=None, record=None, tools=None, slices=None):
         self.entries = installed(directory)
         self.entries['horus'] = str(ROOT / ('SKILL.md' if (ROOT/'SKILL.md').exists() else 'PROCEDURE.md'))
         root = Path(directory)
@@ -188,6 +188,14 @@ class Run:
         self.path = self.directory/'CanaryBox.json'
         self.store = self.directory/'refs'
         self.store.mkdir(exist_ok=True)
+        # Keyed spec and doctrine pieces. A worker is handed its own pieces and no whole file.
+        self.slicer = module(root/'legis/scripts/slices.py')
+        self.packets = {}
+        if slices:
+            for name in self.manifest['cards'] + ['ROOT']:
+                self.packets[name] = self.slicer['packet'](slices, name)
+            self.pieces = self.slicer['load'](slices)['pieces']
+            self.piece = self.slicer['Store'](slices).get
         if resume:
             require(self.path.exists() and self.path.stat().st_size, 'no session to resume')
             self.state = load(self.path)
@@ -205,10 +213,54 @@ class Run:
                               frozen={}, suites={}, findings={}, gate_failures=[],
                               case_lists={})
             self.save()
+        if resume:
+            self.reopen_changed()
+        self.state['slices'] = {name: refs for name, (refs, _) in self.packets.items()}
+        self.save()
         observer = module(root/'canary/scripts/canary.py')
         self.canonical = observer['canonical']
         self.canary = observer['Canary'](
             self.directory, manifest['authority'], manifest['execution'])
+
+    def text(self, text):
+        """Store exact text for a worker to read; returns the file's path."""
+        raw = text.encode()
+        path = self.store/hashlib.sha256(raw).hexdigest()
+        with self.lock:
+            if not path.exists():
+                path.write_bytes(raw)
+        return str(path)
+
+    def slice_for(self, scope):
+        kind, _, name = scope.partition(':')
+        if kind in ('card', 'owner', 'reader'):
+            names = [name]
+        elif kind == 'edge':
+            edge = next(e for e in self.manifest['crossings'] if e['id'] == name)
+            names = [edge['from'], edge['to']]
+        else:
+            names = ['ROOT']
+        # Shared pieces appear once, in the order the specification has them.
+        wanted = {r for n in names for r in self.packets[n][0]}
+        refs = [r for r in self.pieces if r in wanted]
+        return dict(keys=refs, path=self.text(''.join(self.piece(r) for r in refs)))
+
+    def reopen_changed(self):
+        """After a specification edit, only lanes whose own pieces changed run again."""
+        before = self.state.get('slices', {})
+        changed = {n for n, (refs, _) in self.packets.items() if n in before and before[n] != refs}
+        if not changed:
+            return
+        scopes = {'card:' + n for n in changed} | {'ROOT'} | {
+            'edge:' + e['id'] for e in self.manifest['crossings']
+            if changed & {e['from'], e['to']}}
+        lanes = {a.rsplit('/', 1)[0] for a in self.state['accepted']} | set(self.state['deferred'])
+        stale = [k for k in lanes if k.split('/', 1)[-1] in scopes]
+        for key in stale + list({k.split('/')[0] + '/CUT' for k in stale}):
+            self.discard(key)
+            self.state['jobs'].pop(key.split('/')[0], None)
+            self.state['deferred'].pop(key, None)
+        self.state.update(partial=None, complete=False)
 
     def save(self):
         tmp = self.path.with_suffix('.tmp')
@@ -379,7 +431,12 @@ class Run:
             time.sleep(delay)
 
     def invoke(self, actor, op, frame, phase):
-        request = dict(frame, phase=phase, procedure=self.entries.get(actor, actor),
+        procedure, doctrine = self.entries.get(actor, actor), {}
+        if actor in self.entries:
+            # Only this operator's part of the pinned Patron, by key.
+            refs, body = self.slicer['doctrine'](procedure, actor, op, self.directory/'doctrine')
+            procedure, doctrine = self.text(body), dict(doctrine=refs)
+        request = dict(frame, phase=phase, procedure=procedure, **doctrine,
                        read_reference=lambda reference: self.read(reference))
         size = len(json.dumps({k: v for k, v in request.items() if not callable(v)},
                               sort_keys=True).encode())
@@ -428,6 +485,8 @@ class Run:
                      inputs={p: self.put(p, v) for p, v in inputs.items()},
                      **{k: self.put(node['address'] + '/' + k, v) if k in BY_REFERENCE else v
                         for k, v in context.items()})
+        if self.packets:
+            frame['slice'] = self.slice_for(node['scope'])
         self.local.address = node['address']
         if enumerating:
             frame.update(case_limit=self.settings['case_limit'],
