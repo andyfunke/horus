@@ -46,24 +46,18 @@ class IsisHost(Stub):
             self.host.isis_node('isis/nonsense', 'p1', {})
         self.assertIn('unknown node kind', str(caught.exception))
 
-    def test_mail_put_then_get_returns_once(self):
+    def test_mail_put_queues_one_pointer_with_the_six_keys(self):
         self.host.mail_put(dict(key='sg:isis.refuted', rev='0' * 64), dict(red=1, not_run=0), ['abandon it'])
-        got = self.host.mail_get()
-        self.assertEqual(len(got), 1)
-        entry = got[0]
+        queue = self.host.state['mail']
+        self.assertEqual(len(queue), 1)
+        entry = queue[0]
         self.assertEqual((entry['to'], entry['kind']), ('owner', 'isis'))
         for key in ('also', 'action', 'missing', 'quoted', 'refused', 'reopen'):
             self.assertIn(key, entry)
-        self.assertEqual(self.host.mail_get(), [])
+        self.assertFalse(hasattr(type(self.host).__mro__[1], 'mail_get'), 'the mixin must not define mail_get')
+        self.host.isis_mail_read(entry)
         self.assertEqual(len(self.host.isis_history('isis/mail', entry['name'])), 2)
         self.assertIn('read_at', self.host.isis_latest('isis/mail', entry['name'])[0])
-
-    def test_mail_get_leaves_ariadnes_entries_for_the_same_reader(self):
-        self.host.state.setdefault('mail', []).append(dict(
-            to='owner', subject='L', also=[], action='x', missing=[], quoted=None, refused=[], reopen=[]))
-        self.host.mail_put(dict(key='k', rev='1' * 64), {}, [])
-        self.assertEqual([m['subject'] for m in self.host.mail_get()][0], 'L')
-        self.assertEqual(self.host.mail_get(), [])
 
     def test_tree_hash_changes_on_edit_and_ignores_git(self):
         work = self.host.scratch(self.base, readonly=True)

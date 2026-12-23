@@ -34,7 +34,7 @@ def git(path, *args, check=True, input=None):
 
 
 class IsisHost:
-    """Methods of the Isis wiring (WIRING.md W2, W5, W6, W18, W20, W21)."""
+    """Methods of the Isis wiring (W2, W5, W6, W18, W20, W21)."""
 
     # -- the AST: one node per record, a superseding node is the same address with attempt + 1 --------
 
@@ -72,7 +72,7 @@ class IsisHost:
         """Every attempt's step in order: old attempts are kept."""
         return [s for s in self.state['ast'] if s.startswith(f'{kind}@{name}#')]
 
-    # -- the mailbox (W20): pointers only ----------------------------------------------------------
+    # -- the mailbox (W20): pointers only; reading belongs to the one receiver (Ariadne's mail_get) ----------------------------------------------------------
 
     def mail_put(self, ref, counts, choices, patch=None):
         """Write the isis/mail node, then queue one pointer carrying the six keys Ariadne's entries have."""
@@ -87,17 +87,12 @@ class IsisHost:
             self.save()
         return node['ref']
 
-    def mail_get(self, to=None):
-        """Entries not yet read, once each. An Isis entry also writes its read time as attempt 2."""
-        with self.lock:
-            fresh = [m for m in self.state.get('mail', []) if not m.get('read') and (to is None or m['to'] == to)]
-            for entry in fresh:
-                entry['read'] = True
-                if entry.get('kind') == 'isis':
-                    value, _ = self.isis_latest('isis/mail', entry['name'])
-                    self.isis_node('isis/mail', entry['name'], dict(value, read_at=int(time.time())))
-            self.save()
-            return copy.deepcopy(fresh)
+    def isis_mail_read(self, entry):
+        """Called by the mailbox receiver (Ariadne's `mail_get`) for each Isis entry it hands out: writes the
+        read time as attempt 2 of the isis/mail node. This class has no `mail_get` of its own."""
+        if entry.get('kind') == 'isis':
+            value, _ = self.isis_latest('isis/mail', entry['name'])
+            self.isis_node('isis/mail', entry['name'], dict(value or {}, read_at=int(time.time())))
 
     # -- Ariadne's ruling (W18) --------------------------------------------------------------------
 
