@@ -1504,11 +1504,12 @@ class Run:
         residuals = [dict(lane=k, state='deferred', address=v['address'], reason=v['reason'])
                      for k, v in sorted(self.state['deferred'].items())]
         lanes = self.lanes()
-        held = set(self.state['deferred']) | waiting
         for k in sorted(waiting):
             job, _, scope = k.partition('/')
-            on = self.blocked(lanes, job, scope, waiting - {k}) if scope in lanes.get(job, {}) else None
-            residuals.append(dict(lane=k, state='waiting', on=on or ', '.join(sorted(held - {k})[:3])))
+            # Name the held lane at the root of the wait, not another lane that is also waiting.
+            on = self.blocked(lanes, job, scope, set()) if scope in lanes.get(job, {}) else None
+            residuals.append(dict(lane=k, state='waiting',
+                                  on=on or ', '.join(sorted(self.state['deferred'])[:3])))
         residuals += [dict(finding=k, state='unanswered', owner=self.state['findings'][k]['owner'],
                            reason='unanswered finding: ' + k) for k in self.open_findings()]
         package = dict(accepted=self.bundle(self.state['accepted']), residuals=residuals)
