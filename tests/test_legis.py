@@ -10,9 +10,16 @@ from tempfile import TemporaryDirectory
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'skills/horus/scripts'))
 from legis_host import Run, Hold
+from stub_host import born_reply
 
 MANIFEST = dict(commission='example', authority='v1', execution='e1',
                 cards=['a','b'], crossings=[dict(id='ab', **{'from':'a','to':'b'})])
+
+
+def test_gate(host, scope):
+    """The address of a scope's test gate, whatever positions the book puts before it."""
+    return next(n['address'] for n in host.execution['nodes']
+                if n['scope'] == scope and n.get('gate') == 'test')
 
 
 class Routes(unittest.TestCase):
@@ -47,6 +54,7 @@ class Routes(unittest.TestCase):
             path = Path(self.temp.name)/('wrote-%d' % len(self.calls))
             path.write_text(f['address'])
             r['files'] = [str(path)] if op.startswith('megistus.') and 'repair' not in op else []
+        born_reply(self.temp.name, self.records, self.host.book, op, f, r)
         if f['phase']=='select':
             r['decision']='dispatch'
         if f['phase']=='execute' and op=='hecate.enumerate':
@@ -76,7 +84,7 @@ class Routes(unittest.TestCase):
                      cases=[dict(id='c',result='failed' if f['blank'] else 'passed')])
         if op=='ada.rejoin':
             r.update(caller_ticket=f['caller']['ticket'],healing_run=f['run'])
-        if f['phase']=='execute' and f['address'] in ('Testgen/card:b/06','Testgen/ROOT/05'):
+        if f['phase']=='execute' and f['address'] in (test_gate(self.host,'card:b'),test_gate(self.host,'ROOT')):
             r['counterexample']='contested'  # a disputed result is one Ada is asked about
         if self.mode:
             self.mode(op,f,r)
@@ -112,7 +120,7 @@ class Routes(unittest.TestCase):
     def test_healing(self):
         calls=[]
         def repair(op,f,r):
-            if f['phase']=='review' and f['address']=='Testgen/card:b/06':
+            if f['phase']=='review' and f['address']==test_gate(self.host,'card:b'):
                 calls.append((f['revision'],f.get('producers',{}).get('a')))
                 if len(calls)==1:
                     r.update(decision='heal',owner='a',readers=['b'])
@@ -133,7 +141,7 @@ class Routes(unittest.TestCase):
 
     def test_rejected_rejoin(self):
         def swap(op,f,r):
-            if f['phase']=='review' and f['address']=='Testgen/card:b/06':
+            if f['phase']=='review' and f['address']==test_gate(self.host,'card:b'):
                 r.update(decision='heal',owner='a',readers=['b'])
             if op=='ada.rejoin':
                 r['caller_ticket']='other'
@@ -144,7 +152,7 @@ class Routes(unittest.TestCase):
 
     def test_changed_premise(self):
         def repeat(op,f,r):
-            if f['phase']=='review' and f['address']=='Testgen/ROOT/05' and f['attempt']==1:
+            if f['phase']=='review' and f['address']==test_gate(self.host,'ROOT') and f['attempt']==1:
                 r.update(decision='repeat',new_premise='delta',counterexample='witness')
         self.mode=repeat
         self.host.run()

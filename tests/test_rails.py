@@ -274,7 +274,7 @@ class RepairReturn(Stub):
         def heal(op, f, r):
             if f['phase'] == 'execute':
                 frames.append(f)
-            if (pending and f['phase'] == 'review'
+            if (pending and f['phase'] == 'review' and not f['address'].startswith('Testgen/')
                     and (f['operator'], f['scope']) == pending[0]):
                 pending.pop(0)
                 r.update(decision='heal', owner='a', readers=['b', 'c'])
@@ -823,9 +823,13 @@ class GateRoute(Stub):
         lane, = self.host.state['deferred']
         address = self.host.state['deferred'][lane]['address']
         self.host.gate_failed(address, 'the stored reply said: add the keychain case')
-        self.assertRaises(Hold, self.host.gate_failed, 'Testgen/card:b/06', 'not held')
+        self.assertRaises(Hold, self.host.gate_failed, next(
+            n['address'] for n in self.host.execution['nodes']
+            if n['scope'] == 'card:b' and n.get('gate') == 'test'), 'not held')
         passed = next(a for a in self.host.state['accepted']
-                      if a.startswith('Testgen/card:b/') and a.endswith('06'))
+                      if a.startswith('Testgen/card:b/') and a == next(
+                          n['address'] for n in self.host.execution['nodes']
+                          if n['scope'] == 'card:b' and n.get('gate') == 'test'))
         self.host.gate_void(passed, 'the judge edited its tests')
         self.host.resume(4)
         self.assertTrue(self.host.complete)

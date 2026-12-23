@@ -27,7 +27,8 @@ class ReadOnlyGate(Stub):
 
         def fault(op, f, r):
             if (op, f.get('scope')) == self.GATE and f['phase'] == 'execute':
-                written = sorted((self.workspace/'files').glob('Testgen__card-c__*'))
+                written = sorted((self.workspace/'born/card-c/tests').glob('test_x.py')) or sorted(
+                    (self.workspace/'files').glob('Testgen__card-c__*'))
                 # A host that records nothing still has a file under judgment.
                 path = written[-1] if written else Path(self.wrote(dict(
                     f, address='Testgen/card:c/00')))
