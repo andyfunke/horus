@@ -152,6 +152,18 @@ class RetryCheck(Stub):
         self.assertIn('attempt limit', self.repeats(3, lambda n: f'evidence {n}'))
         self.assertTrue(self.complete_lane('card:b'))
 
+    def test_no_repair_while_an_audit_leaves_the_card_open(self):
+        def heal(op, f, r):
+            if (f['phase'] == 'review' and f['operator'] == 'megistus.code'
+                    and f['scope'] == 'card:a'):
+                r.update(decision='heal', owner='a', readers=['b'])
+        self.fault = heal
+        self.contested = {('megistus.code', 'card:a')}
+        self.start()
+        self.host.audit_ruling(dict(epoch='a', repair_allowed=False, open=['State']))
+        self.assertIn('no repair: State', self.attempt())
+        self.assertEqual(self.host.state['repairs'], {})
+
     def test_fourth_repair_of_one_feature_is_refused(self):
         heals = []
 

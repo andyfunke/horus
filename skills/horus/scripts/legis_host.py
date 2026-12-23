@@ -1015,9 +1015,22 @@ class Run:
             with self.lock:
                 self.awaiting.discard(mine)
 
+    def audit_ruling(self, record):
+        """Keep Ariadne's ruling on a card, or on the whole run when it names none. While a
+        decisive field is open no repair of that subject is authorized."""
+        with self.lock:
+            self.state.setdefault('audits', {})[record.get('epoch') or ''] = dict(
+                allowed=record.get('repair_allowed') is True, open=record.get('open', []),
+                next_action=record.get('next_action'))
+            self.save()
+
     def heal(self, parent, request):
         self.await_frozen(request['owner'])
         with self.lock:
+            for subject in ('', request['owner']):
+                ruled = self.state.get('audits', {}).get(subject)
+                require(not ruled or ruled['allowed'], 'Ariadne left this open, no repair: '
+                        + ', '.join((ruled or {}).get('open') or ['the next action is not a repair']))
             done = self.state['repairs'].get(request['owner'], 0)
             require(done < self.settings['repair_limit'],
                     'repair limit reached: ' + str(request['owner']))
