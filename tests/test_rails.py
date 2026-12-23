@@ -446,6 +446,24 @@ class BuildOrder(Stub):
         self.assertFalse(self.executed(op='megistus.trace_wire'), 'wiring started')
 
 
+class Export(Stub):
+    def test_ledger_and_canary_matrix_leave_the_session_unchanged(self):
+        self.start()
+        self.assertEqual(self.attempt(), '')
+        script = legis_host.module(Path(os.environ['PATRONS'])/'legis/scripts/export.py')
+        before = (self.workspace/'CanaryBox.json').read_bytes()
+        out = Path(self.temp.name)/'export'
+        summary = script['export'](os.environ['PATRONS'], self.workspace, out)
+        ledger = json.loads((out/'ledger.json').read_text())
+        self.assertTrue(summary['complete'])
+        self.assertTrue(any(row['keys']['doctrine'] for row in ledger if row.get('keys')
+                            and row['keys'].get('doctrine')))
+        self.assertTrue(any((row.get('keys') or {}).get('script', '') and
+                            row['keys']['script'].startswith('legis:') for row in ledger))
+        self.assertTrue(json.loads((out/'canary.json').read_text()))
+        self.assertEqual((self.workspace/'CanaryBox.json').read_bytes(), before)
+
+
 class NoOtherEnumeration(Stub):
     def test_every_other_step_is_told_not_to_enumerate(self):
         seen = []
