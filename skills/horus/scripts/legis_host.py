@@ -18,6 +18,8 @@ SETTINGS = dict(
     repair_limit=3,             # repairs of one feature in a run
     stall_seconds=30,           # silence during inference; None where tokens cannot be observed
     provider_retry_limit=5,     # provider-limit retries of one send
+    case_limit=40,              # leaves kept from one Hecate enumeration
+    case_bytes=8_000,           # size of the kept case tree
     # A worker may hold these tools and no others, under whichever names its host uses.
     shell_tools=('shell', 'Bash'),
     file_tools=('filesystem', 'Read', 'Write', 'Edit'),
@@ -78,6 +80,55 @@ def timeless(value):
 
 def load(path):
     return json.loads(path.read_bytes())
+
+
+def bounded(tree, limit, size):
+    """Cap a case tree, depth first. A branch that loses anything is marked cut.
+
+    A node is {title, children} or a leaf {title, spec}, where spec names the specification
+    line the case comes from. {title, cut: true} is a branch the enumerator itself cut.
+    """
+    def node(item):
+        require(isinstance(item, dict) and isinstance(item.get('title'), str) and item['title'],
+                'case tree node without a title')
+        children = item.get('children', [])
+        require(isinstance(children, list), 'case tree children are not a list')
+        if 'children' not in item and not item.get('cut'):
+            require(item.get('spec') not in (None, ''), 'case names no spec line: ' + item['title'])
+        return children
+
+    def encoded(value):
+        return len(json.dumps(value, sort_keys=True).encode())
+
+    node(tree)
+    kept = {k: tree[k] for k in ('title', 'spec', 'cut') if k in tree}
+    leaves, truncated = 0, False
+
+    def fill(source, target):
+        nonlocal leaves, truncated
+        children = node(source)
+        if 'children' not in source:
+            return
+        target['children'] = []
+        for child in children:
+            grandchildren = node(child)
+            copy_ = {k: child[k] for k in ('title', 'spec', 'cut') if k in child}
+            leaf = 'children' not in child and not child.get('cut')
+            target['children'].append(copy_)
+            # Leave room for the cut marks on every open branch.
+            if (leaf and leaves >= limit) or encoded(kept) > size - 200:
+                target['children'].pop()
+                target['cut'] = truncated = True
+                return
+            leaves += leaf
+            if grandchildren or 'children' in child:
+                fill(child, copy_)
+
+    fill(tree, kept)
+    if 'children' not in tree and not tree.get('cut'):
+        leaves = 1
+    require(leaves and encoded(kept) <= size, 'no case fits the cap')
+    return dict(tree=kept, leaves=leaves, truncated=truncated)
 
 
 def installed(directory):
@@ -147,7 +198,8 @@ class Run:
                               saved={}, partial=None, complete=False,
                               spend=dict(calls=0, tokens=0), ledger=[],
                               retry={}, repairs={}, producers=[], current={}, reads={}, healed={},
-                              frozen={}, suites={}, findings={}, gate_failures=[])
+                              frozen={}, suites={}, findings={}, gate_failures=[],
+                              case_lists={})
             self.save()
         observer = module(root/'canary/scripts/canary.py')
         self.canonical = observer['canonical']
@@ -344,18 +396,39 @@ class Run:
                 f'{op}: missing evidence, unconsumed or wrong ticket')
         return copy.deepcopy(reply)
 
+    def cases(self, node, result):
+        """Load the enumerated tree, cap it, and hand on a reference. An overrun is not retried."""
+        row = self.record(result['value']) if self.record and isinstance(result['value'], str) else None
+        require(isinstance(row, dict) and isinstance(row.get('bytes'), bytes)
+                and hashlib.sha256(row['bytes']).hexdigest() == row.get('sha256'),
+                'unresolved case list')
+        found = bounded(json.loads(row['bytes']), self.settings['case_limit'],
+                        self.settings['case_bytes'])
+        reference = self.put(node['address'] + '/cases', found)
+        with self.lock:
+            self.state['case_lists'][node['scope']] = dict(
+                reference, leaves=found['leaves'], truncated=found['truncated'])
+        return reference
+
     def perform(self, node, run, revision, context, inputs):
         key = run + '/' + node['address']
         with self.lock:
             attempt = self.state['attempts'].get(key, 0) + 1
             self.state['attempts'][key] = attempt
+        enumerating = node['operator'] == 'hecate.enumerate'
+        if enumerating:
+            # The enumerator reads this entry's own specification slice and nothing else.
+            context, inputs = {}, {}
         frame = dict(node, ticket=uuid4().hex, run=run, attempt=attempt, revision=revision,
                      identity=self.execution['identity'], entry=self.entry(node['scope']),
                      inputs={p: self.put(p, v) for p, v in inputs.items()},
                      **{k: self.put(node['address'] + '/' + k, v) if k in BY_REFERENCE else v
                         for k, v in context.items()})
         self.local.address = node['address']
-        if getattr(self.local, 'reads', None):
+        if enumerating:
+            frame.update(case_limit=self.settings['case_limit'],
+                         case_bytes=self.settings['case_bytes'])
+        elif getattr(self.local, 'reads', None):
             frame['producers'] = dict(self.local.reads)
         if node['operator'] == 'horus.run_suite':
             tested = self.tested(node['scope'])
@@ -393,6 +466,8 @@ class Run:
         require(result.get('output') == node['output'] and 'value' in result, 'wrong output')
         del frame['read_instruction']
         require(len(observed)==1, 'recipient skipped instruction')
+        if enumerating:
+            result = dict(result, value=self.cases(node, result))
         if node['operator'] == 'horus.run_suite':
             # The same suite again with the public entry blanked; it has to notice.
             blank = self.invoke(node['recipient'], node['operator'], dict(frame, blank=True), 'blank')
@@ -533,14 +608,7 @@ class Run:
         kind, _, card = frame.get('scope', '').partition(':')
         if kind == 'card' and frame['revision'] != self.revision(card):
             raise Stale('revision replaced during ' + frame['address'])
-        if op in self.guards['tiers']:
-            require(result.get('tiers') == self.guards['tiers'][op], 'incomplete tiers')
-        if op == 'hecate.reduce':
-            require(result.get('authorization'), 'unauthorized contraction')
-        if frame.get('gate') == 'hecate':
-            require(result.get('coverage') and all(result.get(k) is True for k in
-                    self.guards['hecate']), 'open Hecate scope')
-        elif frame.get('gate'):
+        if frame.get('gate'):
             require(result.get('claim') == frame['address'] and
                     all(result.get(k) == 'PASS' for k in self.guards['megistus']),
                     'unqualified crossing: ' + (', '.join(
@@ -649,7 +717,7 @@ class Run:
                 require(context.get('finding',{}).get('grant'), 'no grant')
             frame, result, review = self.perform(n, run, revision, context, inputs)
             action = review['decision']
-            if frame.get('gate') not in (None, 'hecate'):
+            if frame.get('gate'):
                 failed = [k for k in self.guards['megistus'] if result.get(k) != 'PASS']
                 if failed:
                     with self.lock:
@@ -861,10 +929,33 @@ class Run:
         finally:
             self.local.lane, self.local.reads = None, None
 
+    def follow(self, lanes, key, nodes, run, revision, context):
+        """Run a lane, then the lane that follows it for the same scope, without
+        waiting for the other scopes of the first job."""
+        self.work(key, nodes, run, revision, context)
+        job, _, scope = key.partition('/')
+        for later, first in self.execution['follows'].items():
+            after = lanes[later].get(scope) if first == job and ':' in scope else None
+            if not after:
+                continue
+            key = later + '/' + scope
+            with self.lock:
+                if (not set(after[0]['requires']) <= self.state['accepted'].keys()
+                        or key in self.state['deferred'] or self.done(after)
+                        or self.blocked(lanes, later, scope, set())):
+                    continue
+                context = self.context(lanes, later, scope, set())
+            self.follow(lanes, key, after, run, revision, context)
+
     def context(self, lanes, job, scope, waiting):
         prior = self.execution['after'][job]
         admitted = [p for p in self.state['accepted'] if p.split('/')[0] in prior]
         kind, _, name = scope.partition(':')
+        followed = self.execution['follows'].get(job)
+        if followed:
+            # From the job it follows, a lane takes its own scope only.
+            admitted = [p for p in admitted
+                        if not p.startswith(followed + '/') or p.split('/')[1] == scope]
         if kind in ('card', 'edge'):
             # Its own lane in full, and the final result of each declared crossing neighbour.
             own = [p for p in admitted if p.split('/')[1] == scope]
@@ -953,9 +1044,11 @@ class Run:
                         elif set(nodes[0]['requires']) <= self.state['accepted'].keys():
                             ready.append((key, scope, nodes))
                     if ready:
-                        futures = [pool.submit(self.work, key, nodes, run, rev,
-                                               self.context(lanes, job, scope, waiting))
-                                   for key, scope, nodes in ready]
+                        with self.lock:
+                            prepared = [(key, nodes, self.context(lanes, job, scope, waiting))
+                                        for key, scope, nodes in ready]
+                        futures = [pool.submit(self.follow, lanes, key, nodes, run, rev, context)
+                                   for key, nodes, context in prepared]
                         for future in futures:
                             future.result()
                         progressed = True

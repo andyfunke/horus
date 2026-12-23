@@ -444,6 +444,81 @@ class BuildOrder(Stub):
         self.assertFalse(self.executed(op='megistus.trace_wire'), 'wiring started')
 
 
+class Enumeration(Stub):
+    def lines(self, scope='card:a'):
+        return self.host.state['case_lists'][scope]
+
+    def enumerate_with(self, tree, **options):
+        def big(op, f, r):
+            if op == 'hecate.enumerate' and f['scope'] == 'card:a':
+                r['value'] = self.tree(f, tree)
+        self.fault = big
+        self.start(**options)
+        return self.attempt()
+
+    def kept(self):
+        return self.host.read(self.lines())
+
+    def test_oversized_leaf_count_is_cut_marked_and_not_retried(self):
+        tree = dict(title='a', children=[dict(title=f'branch-{b}', children=[
+            dict(title=f'case-{b}-{n}', spec=f'L{n}') for n in range(30)]) for b in range(3)])
+        self.assertEqual(self.enumerate_with(tree), '')
+        found = self.kept()
+        self.assertEqual((found['leaves'], found['truncated']), (40, True))
+        self.assertTrue(found['tree']['children'][1]['cut'])
+        self.assertEqual(len(self.executed('card:a', 'hecate.enumerate')), 1)
+        self.assertTrue(self.host.complete)
+
+    def test_oversized_bytes_are_cut(self):
+        tree = dict(title='a', children=[dict(title='x' * 400, spec='L1') for _ in range(39)])
+        self.assertEqual(self.enumerate_with(tree), '')
+        found = self.kept()
+        self.assertTrue(found['truncated'] and found['tree']['cut'])
+        self.assertLessEqual(len(json.dumps(found['tree'], sort_keys=True).encode()), 8_000)
+
+    def test_branch_the_enumerator_cut_stays_marked(self):
+        tree = dict(title='a', children=[dict(title='one', spec='L1'), dict(title='rest', cut=True)])
+        self.assertEqual(self.enumerate_with(tree), '')
+        self.assertEqual(self.kept()['tree']['children'][1], dict(title='rest', cut=True))
+
+    def test_leaf_without_a_spec_line_holds_the_card(self):
+        tree = dict(title='a', children=[dict(title='unsourced')])
+        self.assertIn('names no spec line', self.enumerate_with(tree))
+        self.assertFalse(self.executed('card:a', 'megistus.testgen'))
+        self.assertTrue(self.complete_lane('card:c'))
+
+    def test_enumerator_reads_only_its_own_entry_and_never_calls_ada(self):
+        frames = []
+
+        def watch(op, f, r):
+            if op == 'hecate.enumerate' and f['scope'].startswith('card:'):
+                frames.append(f)
+                r.update(search_exhausted=False, coverage=None)
+        self.fault = watch
+        self.start()
+        self.assertEqual(self.attempt(), '')
+        for f in frames:
+            for key in ('admitted_inputs', 'predecessors', 'producers'):
+                self.assertNotIn(key, f)
+            self.assertEqual(f['inputs'], {})
+        addresses = {f['address'] for f in frames}
+        self.assertFalse([c for c in self.calls if c[1] == 'ada.checkpoint' and c[3] in addresses])
+
+    def test_a_slow_test_set_does_not_delay_another_card_build(self):
+        built = threading.Event()
+        waited = []
+
+        def slow(op, f, r):
+            if op == 'megistus.code' and f['scope'] == 'card:b':
+                built.set()
+            if op == 'megistus.testgen' and f['scope'] == 'card:a' and f['phase'] == 'execute':
+                waited.append(built.wait(20))
+        self.fault = slow
+        self.start(manifest(('a', 'b'), []), settings=dict(stall_seconds=None))
+        self.assertEqual(self.attempt(capacity=4), '')
+        self.assertEqual(waited, [True], "card b waited for card a's tests")
+
+
 class Settle(Stub):
     def findings(self, *found, heal=(), times=1):
         """The Build settle lane reports `found`; Ada heals the named ones."""

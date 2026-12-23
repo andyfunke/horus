@@ -63,6 +63,12 @@ class Stub(unittest.TestCase):
         self.records[ref] = dict(sha256=hashlib.sha256(raw).hexdigest(), bytes=raw)
         return ref
 
+    def tree(self, f, tree):
+        raw = json.dumps(tree).encode()
+        ref = f'cases-{len(self.records)}'
+        self.records[ref] = dict(sha256=hashlib.sha256(raw).hexdigest(), bytes=raw)
+        return ref
+
     def act(self, actor, op, f):
         phase = f['phase']
         if phase == 'execute' and 'read_instruction' in f:
@@ -72,12 +78,15 @@ class Stub(unittest.TestCase):
         r = dict(ticket=f['ticket'], evidence='fixture', output=f['output'], value=f['address'],
                  consumed=True, decision='accept', imminent='local', epochal='recipient',
                  claim=f['address'], current=True, coverage='fixture', revision=f['revision'],
-                 tiers=guards['tiers'].get(op), authorization='fixture', preservation=True,
+                 authorization='fixture', preservation=True,
                  current_expansion=True, search_exhausted=True, actor=f'worker:{actor}',
                  **dict.fromkeys(guards['megistus'], 'PASS'))
         if phase == 'select':
             r['decision'] = 'dispatch'
-        if phase == 'execute' and f.get('gate') and f.get('gate') != 'hecate':
+        if phase == 'execute' and op == 'hecate.enumerate':
+            r['value'] = self.tree(f, dict(title=f['scope'], children=[dict(title='branch', children=[
+                dict(title='case-1', spec='L1')])]))
+        if phase == 'execute' and f.get('gate'):
             r['records'] = {g: self.record('gate', f, g) for g in guards['megistus']}
         if phase == 'execute' and op == 'examiner.independent':
             r['independent_witness'] = self.record('witness', f, actor='examiner-1')
