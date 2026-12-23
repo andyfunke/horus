@@ -191,6 +191,7 @@ class Run:
         self.limited = False          # a provider limit changes how the swarm grows back
         self.calls_in_flight = []     # stall clocks, to tell a queued worker from a silent one
         self.parallel = False         # two workers have been seen producing at once
+        self.claimed = set()          # lanes a thread has taken, so none runs twice
         self.alone, self.probe_after = False, 0   # dropped to one mid-run; when to try two again
         self.slots = threading.Condition()
         self.lock = threading.RLock()
@@ -1113,7 +1114,11 @@ class Run:
     def follow(self, lanes, key, nodes, run, revision, context):
         """Run a lane, then the lane that follows it for the same scope, without
         waiting for the other scopes of the first job."""
-        self.work(key, nodes, run, revision, context)
+        try:
+            self.work(key, nodes, run, revision, context)
+        finally:
+            with self.lock:
+                self.claimed.discard(key)
         job, _, scope = key.partition('/')
         for later, first in self.execution['follows'].items():
             after = lanes[later].get(scope) if first == job and ':' in scope else None
@@ -1123,8 +1128,10 @@ class Run:
             with self.lock:
                 if (not set(after[0]['requires']) <= self.state['accepted'].keys()
                         or key in self.state['deferred'] or self.done(after)
-                        or self.blocked(lanes, later, scope, set())):
+                        or self.blocked(lanes, later, scope, set())
+                        or key in self.claimed):
                     continue
+                self.claimed.add(key)
                 context = self.context(lanes, later, scope, set())
             self.follow(lanes, key, after, run, revision, context)
 
@@ -1214,15 +1221,17 @@ class Run:
                         for scope, nodes in lanes[job].items():
                             key = job + '/' + scope
                             if key in waiting or key in self.state['deferred'] or self.done(nodes) \
-                                    or key in flying.values():
+                                    or key in self.claimed:
                                 continue
                             if self.blocked(lanes, job, scope, waiting):
                                 waiting.add(key)
                                 grew = True
+                    # While an earlier job is still running, only per-feature lanes start early.
+                    early = bool(flying) and job in self.execution['follows']
                     for scope, nodes in lanes[job].items():
                         key = job + '/' + scope
                         if key in waiting or key in self.state['deferred'] or self.done(nodes) \
-                                or key in flying.values():
+                                or key in self.claimed or (early and ':' not in scope):
                             continue
                         if scope == 'CUT':
                             # Settle starts once every lane it waits on is terminal.
@@ -1234,17 +1243,19 @@ class Run:
                             ready.append((key, scope, nodes))
                     if ready:
                         with self.lock:
-                            prepared = [(key, nodes, self.context(lanes, job, scope, waiting))
-                                        for key, scope, nodes in ready]
+                            # Checked again here: a chain may have taken or finished a lane.
+                            prepared = []
+                            for key, scope, nodes in ready:
+                                if key not in self.claimed and not self.done(nodes):
+                                    self.claimed.add(key)
+                                    prepared.append(
+                                        (key, nodes, self.context(lanes, job, scope, waiting)))
                         for key, nodes, context in prepared:
                             future = pool.submit(self.follow, lanes, key, nodes, run, rev, context)
                             flying[future] = key
                     if flying:
-                        # Refill as each lane returns, without waiting for the others.
-                        for future in wait(flying, return_when=FIRST_COMPLETED).done:
-                            del flying[future]
-                            future.result()
-                        progressed = True
+                        if job in self.execution['follows'].values():
+                            continue    # the job that follows this one may have ready lanes too
                         break
                     for scope, nodes in lanes[job].items():
                         key = job + '/' + scope
@@ -1260,6 +1271,12 @@ class Run:
                         self.admit(lanes, job, run, rev, waiting)
                         progressed = True
                         break
+                if flying:
+                    # Refill as each lane returns, without waiting for the others.
+                    for future in wait(flying, return_when=FIRST_COMPLETED).done:
+                        del flying[future]
+                        future.result()
+                    continue
                 if not progressed:
                     break
         require(not self.state['active'],'outstanding work')

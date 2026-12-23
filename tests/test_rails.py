@@ -590,6 +590,31 @@ class Width(Stub):
         self.assertGreaterEqual(max(after), 4)
         self.assertEqual(sum(n.startswith('single runner') for n in self.notes()), 1)
 
+    def test_resume_keeps_four_running_across_stages(self):
+        workspace = Path(self.temp.name)/'mixed'
+        cards = [f'c{i}' for i in range(10)]
+
+        class Killed(Exception):
+            pass
+
+        def first(op, f, r):
+            if op == 'megistus.code' and f['scope'] in [f'card:c{i}' for i in range(4, 8)]:
+                r['G2'] = 'MISSING_EVIDENCE'      # tests frozen, feature held
+            if op == 'megistus.test_gate' and f['scope'] == 'card:c0':
+                r['G2'] = 'MISSING_EVIDENCE'      # tests still to be written
+        self.fault = first
+        self.start(manifest(cards, []), workspace=workspace)
+        self.assertIn('partial', self.attempt(capacity=4))
+        together = threading.Barrier(4, timeout=10)
+
+        def meet(op, f, r):
+            if op == 'megistus.code' and f['scope'] in ('card:c4', 'card:c5', 'card:c6', 'card:c7'):
+                together.wait()
+        self.fault = meet
+        self.start(manifest(cards, []), workspace=workspace, resume=True)
+        self.host.resume(4)
+        self.assertTrue(self.host.complete)
+
     def test_three_ready_steps_all_run(self):
         together = threading.Barrier(3, timeout=10)
 
