@@ -14,6 +14,8 @@ ROOT = Path(__file__).resolve().parents[1]
 SETTINGS = dict(
     frame_limit_bytes=120_000,
 )
+# Calls held back from a spent allowance so the partial package can still ship.
+CLOSING = ('ada.checkpoint', 'horus.partial', 'ada.checkpoint')
 # Context that carries worker results travels by reference.
 BY_REFERENCE = ('fault', 'operand', 'finding', 'repair', 'counterexample', 'branch',
                 'branch_result', 'residuals')
@@ -56,7 +58,7 @@ def module(path):
 
 class Run:
     def __init__(self, directory, manifest, workspace, act, *, resume=False, reconcile=None,
-                 settings=None):
+                 settings=None, binding=None):
         self.entries = installed(directory)
         self.entries['horus'] = str(ROOT / ('SKILL.md' if (ROOT/'SKILL.md').exists() else 'PROCEDURE.md'))
         root = Path(directory)
@@ -68,6 +70,7 @@ class Run:
         self.execution = self.compile(self.manifest)
         self.act = act
         self.reconcile = reconcile
+        self.binding = binding or {}
         self.settings = dict(SETTINGS, **(settings or {}))
         self.local = threading.local()
         self.lock = threading.RLock()
@@ -87,7 +90,8 @@ class Run:
                 raise Hold('existing session: reconcile before restarting') from None
             self.state = dict(identity=self.execution['identity'], active={}, accepted={},
                               attempts={}, jobs={}, children={}, history=[], deferred={},
-                              saved={}, partial=None, complete=False)
+                              saved={}, partial=None, complete=False,
+                              spend=dict(calls=0, tokens=0), ledger=[])
             self.save()
         observer = module(root/'canary/scripts/canary.py')
         self.canonical = observer['canonical']
@@ -137,6 +141,43 @@ class Run:
     def complete(self):
         return self.state['complete']
 
+    def maximum(self, op):
+        row = self.binding.get(op, {})
+        if type(row.get('input')) is int and type(row.get('output')) is int:
+            return row['input'] + row['output']
+        return None
+
+    def reserve(self, actor, op, frame, phase):
+        """One ledger row per invocation; reserve its declared maximum before it runs."""
+        ledger, spend = self.state['ledger'], self.state['spend']
+        for row in ledger:
+            if (row['ticket'], row['phase']) == (frame['ticket'], phase):
+                return row
+        allowance, amount = self.manifest.get('allowance'), 0
+        if allowance:
+            amount = self.maximum(op)
+            require(amount is not None, 'no declared maximum for ' + op)
+            closing = () if getattr(self.local, 'closing', False) else CLOSING
+            require(spend['calls'] + 1 + len(closing) <= allowance['calls']
+                    and spend['tokens'] + amount + sum(self.maximum(o) or 0 for o in closing)
+                    <= allowance['tokens'], 'allowance spent')
+        row = dict(ticket=frame['ticket'], operator=op, actor=actor, phase=phase,
+                   reserved=amount, usage='unknown', charged=amount)
+        ledger.append(row)
+        spend['calls'] += 1
+        spend['tokens'] += amount
+        return row
+
+    def settle_usage(self, row, reply):
+        """Release what was not used. An unknown usage keeps the full reservation."""
+        usage = reply.get('usage') if isinstance(reply, dict) else None
+        if isinstance(usage, dict) and all(type(usage.get(k)) is int and usage[k] >= 0
+                                           for k in ('input', 'output')):
+            with self.lock:
+                used = usage['input'] + usage['output']
+                self.state['spend']['tokens'] += used - row['charged']
+                row.update(usage={k: usage[k] for k in ('input', 'output')}, charged=used)
+
     def invoke(self, actor, op, frame, phase):
         request = dict(frame, phase=phase, procedure=self.entries.get(actor, actor),
                        read_reference=lambda reference: self.read(reference))
@@ -145,6 +186,7 @@ class Run:
         require(size <= self.settings['frame_limit_bytes'],
                 f'oversize handoff: {op} {phase} frame is {size} bytes')
         with self.lock:
+            row = self.reserve(actor, op, frame, phase)
             self.state['active'][frame['ticket']] = dict(
                 address=frame['address'], run=frame['run'], attempt=frame['attempt'],
                 recipient=actor, operator=op, phase=phase, revision=frame['revision'],
@@ -152,6 +194,7 @@ class Run:
             self.save()
         reply = self.act(actor, op, {k: v if callable(v) else copy.deepcopy(v)
                                      for k, v in request.items()})
+        self.settle_usage(row, reply)
         require(isinstance(reply, dict) and reply.get('ticket') == frame['ticket']
                 and reply.get('evidence') and reply.get('consumed') is True,
                 f'{op}: missing evidence, unconsumed or wrong ticket')
@@ -527,6 +570,7 @@ class Run:
             node = dict(address='Delivery/ROOT/partial', operator='horus.partial', job='Delivery',
                         scope='ROOT', requires=[], **self.book['operators']['horus.partial'])
             key = self.local.lane = 'Delivery/partial'
+            self.local.closing = True
             try:
                 result = self.lane([node], run, revision, dict(package))
                 self.state['partial']['shipped'] = result[node['address']]['evidence']
@@ -536,6 +580,7 @@ class Run:
                 del self.state['deferred'][key]
             finally:
                 self.local.lane = None
+                self.local.closing = False
             self.save()
         reasons = sorted({r['reason'] for r in residuals if 'reason' in r})
         raise Hold(f"partial: {len(residuals)} lanes held or waiting; " + '; '.join(reasons))

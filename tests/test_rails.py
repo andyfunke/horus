@@ -2,7 +2,7 @@
 import json
 import unittest
 
-from stub_host import Stub, Hold, legis_host, manifest
+from stub_host import Stub, Hold, legis_host, manifest, declared
 
 
 class LaneControl(Stub):
@@ -88,6 +88,35 @@ class Handoff(Stub):
         self.start()
         self.assertIn('oversize handoff', self.attempt())
         self.assertFalse(self.host.complete)
+
+
+class Spend(Stub):
+    def test_dispatch_stops_before_overspend_and_ships_partial(self):
+        allowance = dict(calls=40, tokens=10_000)
+        self.start(manifest(allowance=allowance), binding=declared())
+        self.assertIn('allowance spent', self.attempt(capacity=3))
+        self.assertLessEqual(len(self.calls), allowance['calls'])
+        self.assertTrue(self.executed(op='horus.partial'), 'no partial package')
+        self.assertEqual(len(self.host.state['ledger']), len(self.calls))
+
+    def test_unused_reservation_is_released_and_unknown_is_kept(self):
+        def usage(op, f, r):
+            if op != 'ada.checkpoint':
+                r['usage'] = dict(input=1, output=2)
+        self.fault = usage
+        self.start(manifest(allowance=dict(calls=100_000, tokens=10_000_000)), binding=declared())
+        self.assertEqual(self.attempt(), '')
+        rows = self.host.state['ledger']
+        self.assertEqual(len(rows), len(self.calls), 'an attempt has no usage line')
+        self.assertEqual({r['charged'] for r in rows if r['operator'] != 'ada.checkpoint'}, {3})
+        self.assertEqual({(r['usage'], r['charged']) for r in rows
+                          if r['operator'] == 'ada.checkpoint'}, {('unknown', 20)})
+        self.assertEqual(self.host.state['spend']['tokens'], sum(r['charged'] for r in rows))
+
+    def test_operator_without_a_maximum_is_refused(self):
+        self.start(manifest(allowance=dict(calls=100, tokens=1000)), binding={})
+        self.assertIn('no declared maximum', self.attempt())
+        self.assertFalse(self.calls)
 
 
 if __name__ == '__main__':

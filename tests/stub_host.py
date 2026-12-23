@@ -14,6 +14,16 @@ import legis_host
 from legis_host import Run, Hold
 
 
+def operators():
+    book = json.loads((Path(os.environ['PATRONS'])/'legis/references/Legis.json').read_bytes())
+    return list(book['operators'])
+
+
+def declared(**extra):
+    """A binding that declares the same maximum for every operator."""
+    return {op: dict(input=10, output=10, **extra) for op in operators()}
+
+
 def manifest(cards=('a', 'b', 'c'), edges=(('a', 'b'),), **extra):
     return dict(commission='example', authority='v1', execution='e1', cards=list(cards),
                 crossings=[{'id': f'{x}-{y}', 'from': x, 'to': y} for x, y in edges], **extra)
