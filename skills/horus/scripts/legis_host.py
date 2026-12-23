@@ -326,6 +326,10 @@ class Run:
         body = json.loads(row['bytes'])
         rows = body.get('rows')
         require(isinstance(rows, list) and rows, 'the report lists no test')
+        with self.lock:
+            # Raised whether or not the report is green; the session keeps them for the owner.
+            self.state['canaries'] = body.get('canaries') or []
+            self.save()
         tested = {r['feature'] for r in rows if r['test'] != 'wiring'}
         wired = {r['feature'] for r in rows if r['test'] == 'wiring'}
         missing = sorted(set(self.manifest['cards'] + ['ROOT']) - tested) + sorted(
