@@ -15,36 +15,36 @@
       "repo": "https://github.com/andyfunke/ariadne"
     },
     "jacquard": {
-      "commit": "1637a7671ed4da653c533adc43d6fcbf4774b9dc",
+      "commit": "5fa4a938a9fd20f8580a6caa0361e348ca6b8fed",
       "files": {
         "SKILL.md": {
-          "bytes": 6247,
-          "git_blob": "1fb385ad39f7e4d99a7607c5e6c39811cb874258",
-          "git_commit": "1637a7671ed4da653c533adc43d6fcbf4774b9dc",
+          "bytes": 6132,
+          "git_blob": "71c78dc44d8878e2171a61294643c701810f2838",
+          "git_commit": "5fa4a938a9fd20f8580a6caa0361e348ca6b8fed",
           "repo": "jacquard",
-          "sha256": "5902e5ede98c32bfec9fc7ccc05176c3fedbe9005d6caf3139bb0f3d095f5ef5",
+          "sha256": "3ec40a6eda252beed9461a3ae04ac444e75d704cf412da83d56fc9bbc17a8ef8",
           "source_path": "skills/jacquard/SKILL.md"
         }
       },
       "repo": "https://github.com/andyfunke/jacquard"
     },
     "janus": {
-      "commit": "d83b4a66ab9fa04f4937079b2ba08aa22ee8c60e",
+      "commit": "20d8e39e9b892b6da625be5fa274a851efd22e90",
       "files": {
         "CONTRACT.md": {
           "bytes": 8397,
           "git_blob": "4fe6bbadb3df3c4a87f087ec9bf68cf1fa4a4d69",
-          "git_commit": "d83b4a66ab9fa04f4937079b2ba08aa22ee8c60e",
+          "git_commit": "20d8e39e9b892b6da625be5fa274a851efd22e90",
           "repo": "janus",
           "sha256": "69b87997669fd0969314d94634a6b0136d3334e9debcae0d1fe854b0810e9cbc",
           "source_path": "skills/janus/CONTRACT.md"
         },
         "SKILL.md": {
-          "bytes": 5607,
-          "git_blob": "1667791cca24582f2ccae50faf7cce563bca74b0",
-          "git_commit": "d83b4a66ab9fa04f4937079b2ba08aa22ee8c60e",
+          "bytes": 5611,
+          "git_blob": "7ef539aed2c46d877b75420512fefbbc90ede603",
+          "git_commit": "20d8e39e9b892b6da625be5fa274a851efd22e90",
           "repo": "janus",
-          "sha256": "21c2225348856422a80eeaa49eb3cd6db6317afd1de1698d1634f0524dc9fc46",
+          "sha256": "fef1877d4df93f30503ad1190abd4dc541b312bf2c123a39aff4b1c333fb62c3",
           "source_path": "skills/janus/SKILL.md"
         }
       },
@@ -209,14 +209,14 @@
       "repo": "https://github.com/andyfunke/Legis"
     },
     "lovelace": {
-      "commit": "a3d762a43137237d1e13bfb3d2c39eb1c2335957",
+      "commit": "ad7087a0d798df2377b91a88f94d2e4b2e24ad63",
       "files": {
         "SKILL.md": {
-          "bytes": 11828,
-          "git_blob": "23ed8f3ed7651de5d3ee698e7b8c5948474cdb3c",
-          "git_commit": "a3d762a43137237d1e13bfb3d2c39eb1c2335957",
+          "bytes": 11680,
+          "git_blob": "440b42843b89aa2f983524c8fc15d97a950551df",
+          "git_commit": "ad7087a0d798df2377b91a88f94d2e4b2e24ad63",
           "repo": "lovelace",
-          "sha256": "9f175535e4cc683639ab65fd96ed4be41706d11416f244aff6d5e058c62a4cc8",
+          "sha256": "175db559d45e1d32522347bab79c962857d58ff4ad4b011d26d14a7cc233551a",
           "source_path": "skills/lovelace/SKILL.md"
         }
       },
@@ -293,14 +293,14 @@
       "repo": "https://github.com/andyfunke/supergit"
     },
     "triple-hecate": {
-      "commit": "bbf516e39928101c1797260ee320cba5174056b1",
+      "commit": "e3e8ad786ef28187a4db7a78c5d70cdd1669ddfa",
       "files": {
         "SKILL.md": {
-          "bytes": 16463,
-          "git_blob": "2afff1e213e03adaa23e099a0806eafdcf0e63d7",
-          "git_commit": "bbf516e39928101c1797260ee320cba5174056b1",
+          "bytes": 16847,
+          "git_blob": "7c7108c9e183c6d239b0c3b608d823d6e1c6c956",
+          "git_commit": "e3e8ad786ef28187a4db7a78c5d70cdd1669ddfa",
           "repo": "triple-hecate",
-          "sha256": "03b4a9b4c1675224cc48be9881d081f047b79ff5f8ffa72258b59e70cf6d88db",
+          "sha256": "b0c53063adada6c06f0bad8237eca75ffab9657922e72290f38f2dc78a59325a",
           "source_path": "skills/triple-hecate/SKILL.md"
         },
         "SUPERGIT.md": {
@@ -315,7 +315,7 @@
         "assets/cell-catalogue.tsv": {
           "bytes": 52933,
           "git_blob": "8b05b2b9d3a819964ac7cb78529011c643e5c259",
-          "git_commit": "bbf516e39928101c1797260ee320cba5174056b1",
+          "git_commit": "e3e8ad786ef28187a4db7a78c5d70cdd1669ddfa",
           "repo": "triple-hecate",
           "sha256": "9aa67bae3a90f9f31d7ea87b843ff1d94ec42bbd68ce716f9fd054df132549be",
           "source_path": "skills/triple-hecate/assets/cell-catalogue.tsv"
@@ -332,7 +332,7 @@
         "references/legacy/ecta-spec.md": {
           "bytes": 42876,
           "git_blob": "1f830f2eed804a20fc1a6d197c8eb7003caee62a",
-          "git_commit": "bbf516e39928101c1797260ee320cba5174056b1",
+          "git_commit": "e3e8ad786ef28187a4db7a78c5d70cdd1669ddfa",
           "repo": "triple-hecate",
           "sha256": "7573689e9616e7122e20b7c42400bd8b8089679b778ae30610c0e0b61044e4ac",
           "source_path": "skills/triple-hecate/references/legacy/ecta-spec.md"
@@ -340,7 +340,7 @@
         "references/legacy/three-tier-doctrine.md": {
           "bytes": 14407,
           "git_blob": "2b6eca82ea0aaeae5f753e345a7950ee228b3afb",
-          "git_commit": "bbf516e39928101c1797260ee320cba5174056b1",
+          "git_commit": "e3e8ad786ef28187a4db7a78c5d70cdd1669ddfa",
           "repo": "triple-hecate",
           "sha256": "97194d0030b4f6979a9ab232dd199f7ed40931f3dd27d8272481484324215b03",
           "source_path": "skills/triple-hecate/references/legacy/three-tier-doctrine.md"
@@ -348,7 +348,7 @@
         "references/triple_hecate.md": {
           "bytes": 37289,
           "git_blob": "13b8f0c84bff25ed0a370b646cdd3dd05c52bdb4",
-          "git_commit": "bbf516e39928101c1797260ee320cba5174056b1",
+          "git_commit": "e3e8ad786ef28187a4db7a78c5d70cdd1669ddfa",
           "repo": "triple-hecate",
           "sha256": "a8714643eb6bfd6dc94466801129f799fa871924f4a10697c2f03affdf533566",
           "source_path": "skills/triple-hecate/references/triple_hecate.md"
@@ -356,7 +356,7 @@
         "scripts/build_cell_catalogue.py": {
           "bytes": 1674,
           "git_blob": "aa74f5c4d95b7d0256047e3ebb9dbeaf9973ee41",
-          "git_commit": "bbf516e39928101c1797260ee320cba5174056b1",
+          "git_commit": "e3e8ad786ef28187a4db7a78c5d70cdd1669ddfa",
           "repo": "triple-hecate",
           "sha256": "bf1f23252fc56a0195307835f9ebc51beed4f31e2842039a933f25d528dedad9",
           "source_path": "skills/triple-hecate/scripts/build_cell_catalogue.py"
@@ -364,7 +364,7 @@
         "scripts/hecate_hash.py": {
           "bytes": 294,
           "git_blob": "b77f4ea836553f4d7991115a59f1fbb9d0837bb4",
-          "git_commit": "bbf516e39928101c1797260ee320cba5174056b1",
+          "git_commit": "e3e8ad786ef28187a4db7a78c5d70cdd1669ddfa",
           "repo": "triple-hecate",
           "sha256": "aba3fe0dbd7dc16676828b11626966526d1507e5547a7c61aa39278454cf3248",
           "source_path": "skills/triple-hecate/scripts/hecate_hash.py"
@@ -426,7 +426,7 @@
         "supergit.json": {
           "bytes": 48,
           "git_blob": "25b5b52e5770d7c5081ecc302eafc0851631a6b1",
-          "git_commit": "bbf516e39928101c1797260ee320cba5174056b1",
+          "git_commit": "e3e8ad786ef28187a4db7a78c5d70cdd1669ddfa",
           "repo": "triple-hecate",
           "sha256": "5b2e3b8f5475be08f383a00a5c4d66accadf80287f4ee62561b145346c8cc1fd",
           "source_path": "skills/triple-hecate/supergit.json"
@@ -435,14 +435,14 @@
       "repo": "https://github.com/andyfunke/triple-hecate"
     },
     "trismegistus": {
-      "commit": "8e8c5b34f89d1cd8e94b6be9cf2f10f6f1310833",
+      "commit": "25a93b38a432e6e759d9da13bc644e53f9c3a56e",
       "files": {
         "SKILL.md": {
-          "bytes": 4112,
-          "git_blob": "80e5582adf99219dca12580fd2e9e4baf7f8f956",
-          "git_commit": "8e8c5b34f89d1cd8e94b6be9cf2f10f6f1310833",
+          "bytes": 4284,
+          "git_blob": "3115a7a823d661dc3656d956fd909f04123c8fb8",
+          "git_commit": "25a93b38a432e6e759d9da13bc644e53f9c3a56e",
           "repo": "trismegistus",
-          "sha256": "f84d811a3614f922b58ad415fea41abcbfd0e293317fce54eae1aa7deb18caed",
+          "sha256": "70ddce0b62fd0053e8490e1c04012419ec98d098b21b79982607465cfb31c4c6",
           "source_path": "skills/trismegistus/SKILL.md"
         },
         "SUPERGIT.md": {
@@ -466,7 +466,7 @@
         "references/trismegistus.md": {
           "bytes": 24429,
           "git_blob": "aa9d5d29445867576967558ccff6abb01311c995",
-          "git_commit": "8e8c5b34f89d1cd8e94b6be9cf2f10f6f1310833",
+          "git_commit": "25a93b38a432e6e759d9da13bc644e53f9c3a56e",
           "repo": "trismegistus",
           "sha256": "bb11f0a5a13be10a2eebc59803b1e1de94769390ddfde9e8e06354a26050888b",
           "source_path": "skills/trismegistus/references/trismegistus.md"
@@ -528,7 +528,7 @@
         "scripts/trismegistus_hash.py": {
           "bytes": 300,
           "git_blob": "37af15ea25b3afd45330a00c257f08066bc5ebd7",
-          "git_commit": "8e8c5b34f89d1cd8e94b6be9cf2f10f6f1310833",
+          "git_commit": "25a93b38a432e6e759d9da13bc644e53f9c3a56e",
           "repo": "trismegistus",
           "sha256": "a8a2717aadd4d819befd20dd517daf43ed0976c49179aa84546b5b2dc488bcf4",
           "source_path": "skills/trismegistus/scripts/trismegistus_hash.py"
@@ -536,7 +536,7 @@
         "supergit.json": {
           "bytes": 48,
           "git_blob": "25b5b52e5770d7c5081ecc302eafc0851631a6b1",
-          "git_commit": "8e8c5b34f89d1cd8e94b6be9cf2f10f6f1310833",
+          "git_commit": "25a93b38a432e6e759d9da13bc644e53f9c3a56e",
           "repo": "trismegistus",
           "sha256": "5b2e3b8f5475be08f383a00a5c4d66accadf80287f4ee62561b145346c8cc1fd",
           "source_path": "skills/trismegistus/supergit.json"
