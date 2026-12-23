@@ -47,7 +47,7 @@ def module(path):
 
 
 class Run:
-    def __init__(self, directory, manifest, workspace, act):
+    def __init__(self, directory, manifest, workspace, act, *, resume=False, reconcile=None):
         self.entries = installed(directory)
         self.entries['horus'] = str(ROOT / ('SKILL.md' if (ROOT/'SKILL.md').exists() else 'PROCEDURE.md'))
         root = Path(directory)
@@ -58,17 +58,25 @@ class Run:
         require('healing' not in manifest, 'Healing needs a suspended parent')
         self.execution = self.compile(self.manifest)
         self.act = act
+        self.reconcile = reconcile
+        self.local = threading.local()
         self.lock = threading.RLock()
         self.directory = Path(workspace)
         self.directory.mkdir(parents=True, exist_ok=True)
         self.path = self.directory/'CanaryBox.json'
-        try:
-            self.path.touch(exist_ok=False)
-        except FileExistsError:
-            raise Hold('existing session: reconcile before restarting') from None
-        self.state = dict(identity=self.execution['identity'], active={}, accepted={},
-                          attempts={}, jobs={}, children={}, history=[], complete=False)
-        self.save()
+        if resume:
+            require(self.path.exists() and self.path.stat().st_size, 'no session to resume')
+            self.state = load(self.path)
+            require(self.state['identity'] == self.execution['identity'], 'changed session identity')
+        else:
+            try:
+                self.path.touch(exist_ok=False)
+            except FileExistsError:
+                raise Hold('existing session: reconcile before restarting') from None
+            self.state = dict(identity=self.execution['identity'], active={}, accepted={},
+                              attempts={}, jobs={}, children={}, history=[], deferred={},
+                              saved={}, partial=None, complete=False)
+            self.save()
         observer = module(root/'canary/scripts/canary.py')
         self.canonical = observer['canonical']
         self.canary = observer['Canary'](
@@ -88,7 +96,8 @@ class Run:
         with self.lock:
             self.state['active'][frame['ticket']] = dict(
                 address=frame['address'], run=frame['run'], attempt=frame['attempt'],
-                recipient=actor, operator=op, phase=phase, revision=frame['revision'])
+                recipient=actor, operator=op, phase=phase, revision=frame['revision'],
+                lane=getattr(self.local, 'lane', None))
             self.save()
         reply = self.act(actor, op, copy.deepcopy(request))
         require(isinstance(reply, dict) and reply.get('ticket') == frame['ticket']
@@ -104,6 +113,7 @@ class Run:
         frame = dict(node, ticket=uuid4().hex, run=run, attempt=attempt, revision=revision,
                      identity=self.execution['identity'], manifest=self.manifest,
                      inputs=inputs, **context)
+        self.local.address = node['address']
         selection = self.invoke('lovelace','ada.checkpoint',frame,'select')
         require(selection.get('decision') == 'dispatch' and selection.get('imminent')
                 and selection.get('epochal'), 'Ada withheld dispatch')
@@ -182,10 +192,15 @@ class Run:
             self.save()
         return ret
 
-    def lane(self, nodes, run, revision, context):
+    def lane(self, nodes, run, revision, context, saved=None):
         outputs, seen = {}, set()
         indexes = {n['address']:i for i,n in enumerate(nodes)}
         pos = 0
+        if saved is not None:
+            # A resumed lane continues at its saved position with its saved outputs.
+            outputs = dict(self.state['saved'].get(saved, {}))
+            while pos < len(nodes) and nodes[pos]['address'] in outputs:
+                pos += 1
         while pos < len(nodes):
             n = nodes[pos]
             op = n['operator']
@@ -250,6 +265,9 @@ class Run:
                     require(result.get('readers') == context['child']['readers'],'reader mismatch')
                 outputs[n['address']] = result
                 pos += 1
+                if saved is not None:
+                    with self.lock:
+                        self.state['saved'][saved] = dict(outputs)
             else:
                 raise Hold('unresolved Ada decision: '+str(action))
             self.retire(frame,result,action)
@@ -260,38 +278,193 @@ class Run:
             require(not self.state.get('started'), 'reconcile existing run')
             self.state['started'] = True
             self.save()
+        return self.drive(capacity)
+
+    def resume(self, capacity=1):
+        """Skip accepted work; rerun deferred and waiting lanes at their saved position."""
+        with self.lock:
+            require(self.state.get('started') and not self.state['complete'], 'nothing to resume')
+            # Tickets still active were interrupted: their effect is unknown.
+            for ticket, row in list(self.state['active'].items()):
+                self.defer(row['lane'] or row['address'], row['address'], 'interrupted', True)
+            for key, held in list(self.state['deferred'].items()):
+                if held['reconcile'] and not all(
+                        self.reconcile and self.reconcile(t, dict(row)) is True
+                        for t, row in held['active'].items()):
+                    continue
+                del self.state['deferred'][key]
+            self.state['partial'] = None
+            self.save()
+        return self.drive(capacity)
+
+    def defer(self, key, address, reason, reconcile):
+        """Hold one lane: keep its tickets and saved outputs out of the active set."""
+        with self.lock:
+            tickets = {t: row for t, row in self.state['active'].items() if row['lane'] == key}
+            for t in tickets:
+                del self.state['active'][t]
+            old = self.state['deferred'].get(key, {})
+            self.state['deferred'][key] = dict(
+                address=address, reason=reason, reconcile=reconcile or old.get('reconcile', False),
+                ticket=next(reversed(tickets), None), active=dict(old.get('active', {}), **tickets))
+            self.save()
+
+    def lanes(self):
+        result = {job: {} for job in self.execution['after']}
+        for n in self.execution['nodes']:
+            result[n['job']].setdefault(n['scope'], []).append(n)
+        return result
+
+    def done(self, nodes):
+        return all(n['address'] in self.state['accepted'] for n in nodes)
+
+    def blocked(self, lanes, job, scope, waiting):
+        """Name what keeps this lane from ever starting while other lanes stay held."""
+        held = set(self.state['deferred']) | waiting
+        jobs = list(lanes)
+        for name in jobs[:jobs.index(job)]:
+            if name + '/admission' in held:
+                return name + '/admission'
+        if job != jobs[0]:
+            for key in held:
+                if key.startswith(jobs[0] + '/'):
+                    return key
+        for needed in lanes[job][scope][0]['requires']:
+            key = needed.rsplit('/', 1)[0]
+            if key in held:
+                return key
+        kind, _, name = scope.partition(':')
+        cards = []
+        if kind == 'card':
+            cards = [name]
+        elif kind == 'edge':
+            cards = [e[end] for e in self.manifest['crossings'] if e['id'] == name
+                     for end in ('from', 'to')]
+        elif kind == 'GRAPH' or any(n['operator'] in (
+                'examiner.independent', 'horus.reduce', 'horus.deliver') for n in lanes[job][scope]):
+            return next(iter(sorted(held)), None)
+        for key in held:
+            if key.partition('/')[2] in ['card:' + c for c in cards]:
+                return key
+        return None
+
+    def work(self, key, nodes, run, revision, context):
+        self.local.lane, self.local.address = key, nodes[0]['address']
+        try:
+            results = self.lane(nodes, run, revision, context, saved=key)
+        except Hold as error:
+            self.defer(key, self.local.address, str(error), False)
+        else:
+            with self.lock:
+                self.state['accepted'].update(results)
+                self.save()
+        finally:
+            self.local.lane = None
+
+    def context(self, lanes, job, scope):
+        prior = self.execution['after'][job]
+        return dict(predecessors=dict(self.state['jobs']),
+                    admitted_inputs={p:v for p,v in self.state['accepted'].items()
+                                     if p.split('/')[0] in prior})
+
+    def admit(self, lanes, job, run, revision, waiting):
+        results = {k:v for k,v in self.state['accepted'].items() if k.startswith(job+'/')}
+        residuals = sorted(k for k in set(self.state['deferred']) | waiting
+                           if k.startswith(job+'/'))
+        frame = dict(ticket=uuid4().hex, address=job, run=run, revision=revision,
+                     attempt=1, identity=self.execution['identity'], output='admission',
+                     results=results, residuals=residuals)
+        self.local.lane, self.local.address = job + '/admission', job
+        try:
+            admission = self.invoke('lovelace','ada.checkpoint',frame,'admit')
+            require(admission.get('decision')=='accept' and admission.get('current') is True,
+                    'Ada withheld job')
+        except Hold as error:
+            self.defer(job + '/admission', job, str(error), False)
+        else:
+            with self.lock:
+                self.state['jobs'][job] = admission
+            self.retire(frame,admission,'admit')
+        finally:
+            self.local.lane = None
+
+    def drive(self, capacity):
         run = self.manifest['execution']
         rev = self.manifest['authority']
+        lanes = self.lanes()
         with ThreadPoolExecutor(max_workers=capacity) as pool:
-            for job, prior in self.execution['after'].items():
-                require(set(prior)<=self.state['jobs'].keys(), 'missing admission')
-                lanes = {}
-                for n in self.execution['nodes']:
-                    if n['job']==job:
-                        lanes.setdefault(n['scope'],[]).append(n)
-                while lanes:
-                    ready = [k for k,v in lanes.items() if
-                             set(v[0]['requires'])<=self.state['accepted'].keys()]
-                    require(ready,'blocked join')
-                    futures = [pool.submit(self.lane,lanes.pop(k),run,rev,
-                               dict(predecessors=self.state['jobs'],
-                                    admitted_inputs={p:v for p,v in self.state['accepted'].items()
-                                        if p.split('/')[0] in prior})) for k in ready]
-                    for future in futures:
-                        results = future.result()
-                        with self.lock:
-                            self.state['accepted'].update(results)
-                            self.save()
-                frame = dict(ticket=uuid4().hex, address=job, run=run, revision=rev,
-                             attempt=1, identity=self.execution['identity'], output='admission',
-                             results={k:v for k,v in self.state['accepted'].items()
-                                      if k.startswith(job+'/')})
-                admission = self.invoke('lovelace','ada.checkpoint',frame,'admit')
-                require(admission.get('decision')=='accept' and admission.get('current') is True,
-                        'Ada withheld job')
-                self.state['jobs'][job]=admission
-                self.retire(frame,admission,'admit')
+            while True:
+                waiting, progressed = set(), False
+                for job, prior in self.execution['after'].items():
+                    ready, grew = [], True
+                    while grew:
+                        grew = False
+                        for scope, nodes in lanes[job].items():
+                            key = job + '/' + scope
+                            if key in waiting or key in self.state['deferred'] or self.done(nodes):
+                                continue
+                            if self.blocked(lanes, job, scope, waiting):
+                                waiting.add(key)
+                                grew = True
+                    for scope, nodes in lanes[job].items():
+                        key = job + '/' + scope
+                        if (key not in waiting and key not in self.state['deferred']
+                                and not self.done(nodes)
+                                and set(nodes[0]['requires']) <= self.state['accepted'].keys()):
+                            ready.append((key, scope, nodes))
+                    if ready:
+                        futures = [pool.submit(self.work, key, nodes, run, rev,
+                                               self.context(lanes, job, scope))
+                                   for key, scope, nodes in ready]
+                        for future in futures:
+                            future.result()
+                        progressed = True
+                        break
+                    for scope, nodes in lanes[job].items():
+                        key = job + '/' + scope
+                        require(key in waiting or key in self.state['deferred']
+                                or self.done(nodes), 'blocked join')
+                    # A job is admitted with whatever it accepted plus its residual list.
+                    if (job not in self.state['jobs']
+                            and job + '/admission' not in self.state['deferred']
+                            and any(k.startswith(job+'/') for k in self.state['accepted'])):
+                        require(all(p in self.state['jobs'] or any(
+                                k.startswith(p+'/') for k in set(self.state['deferred']) | waiting)
+                                for p in prior), 'missing admission')
+                        self.admit(lanes, job, run, rev, waiting)
+                        progressed = True
+                        break
+                if not progressed:
+                    break
         require(not self.state['active'],'outstanding work')
+        if self.state['deferred'] or waiting:
+            self.partial(lanes, run, rev, waiting)
         self.state['complete']=True
         self.save()
         return self.state['jobs']
+
+    def partial(self, lanes, run, revision, waiting):
+        """Ship what was accepted with the residual list; the session stays resumable."""
+        residuals = [dict(lane=k, state='deferred', address=v['address'], reason=v['reason'])
+                     for k, v in sorted(self.state['deferred'].items())]
+        residuals += [dict(lane=k, state='waiting') for k in sorted(waiting)]
+        package = dict(accepted=dict(self.state['accepted']), residuals=residuals)
+        self.state['partial'] = dict(residuals=residuals, accepted=sorted(package['accepted']),
+                                     shipped=None)
+        self.save()
+        if package['accepted']:
+            node = dict(address='Delivery/ROOT/partial', operator='horus.partial', job='Delivery',
+                        scope='ROOT', requires=[], **self.book['operators']['horus.partial'])
+            key = self.local.lane = 'Delivery/partial'
+            try:
+                result = self.lane([node], run, revision, dict(package))
+                self.state['partial']['shipped'] = result[node['address']]['evidence']
+            except Hold as error:
+                self.defer(key, node['address'], str(error), False)
+                self.state['partial']['refused'] = str(error)
+                del self.state['deferred'][key]
+            finally:
+                self.local.lane = None
+            self.save()
+        reasons = sorted({r['reason'] for r in residuals if 'reason' in r})
+        raise Hold(f"partial: {len(residuals)} lanes held or waiting; " + '; '.join(reasons))

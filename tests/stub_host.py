@@ -1,0 +1,114 @@
+"""Stub workers for the rail checks. No model is called; these show control flow only."""
+import hashlib
+import inspect
+import json
+import os
+import sys
+import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+SCRIPTS = os.environ.get('HORUS_SCRIPTS', str(Path(__file__).resolve().parents[1]/'skills/horus/scripts'))
+sys.path.insert(0, SCRIPTS)
+import legis_host
+from legis_host import Run, Hold
+
+
+def manifest(cards=('a', 'b', 'c'), edges=(('a', 'b'),), **extra):
+    return dict(commission='example', authority='v1', execution='e1', cards=list(cards),
+                crossings=[{'id': f'{x}-{y}', 'from': x, 'to': y} for x, y in edges], **extra)
+
+
+class Stub(unittest.TestCase):
+    """One fresh session per test. Set self.fault(op, frame, reply) to inject a behaviour."""
+
+    def setUp(self):
+        self.temp = TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.calls = []
+        self.records = {}
+        self.fault = None
+        self.sessions = 0
+
+    def start(self, plan=None, workspace=None, **options):
+        # Only pass what this Run accepts, so the same checks can run against older code.
+        known = inspect.signature(Run.__init__).parameters
+        if workspace is None:
+            self.sessions += 1
+            workspace = Path(self.temp.name)/str(self.sessions)
+        options.setdefault('record', self.records.get)
+        self.workspace = workspace
+        self.host = Run(os.environ['PATRONS'], plan or manifest(), workspace, self.act,
+                        **{k: v for k, v in options.items() if k in known})
+        return self.host
+
+    def record(self, kind, f, gate=None, verdict='PASS', actor='judge-1', **changes):
+        body = dict(kind=kind, ticket=f['ticket'], revision=f['revision'], gate=gate,
+                    verdict=verdict, actor=actor, **changes)
+        raw = json.dumps(body, sort_keys=True).encode()
+        ref = f'record-{len(self.records)}'
+        self.records[ref] = dict(sha256=hashlib.sha256(raw).hexdigest(), bytes=raw)
+        return ref
+
+    def act(self, actor, op, f):
+        phase = f['phase']
+        if phase == 'execute' and 'read_instruction' in f:
+            f['read_instruction']()
+        self.calls.append((actor, op, phase, f['address'], f.get('scope')))
+        guards = self.host.guards
+        r = dict(ticket=f['ticket'], evidence='fixture', output=f['output'], value=f['address'],
+                 consumed=True, decision='accept', imminent='local', epochal='recipient',
+                 claim=f['address'], current=True, coverage='fixture', revision=f['revision'],
+                 tiers=guards['tiers'].get(op), authorization='fixture', preservation=True,
+                 current_expansion=True, search_exhausted=True, actor=f'worker:{actor}',
+                 **dict.fromkeys(guards['megistus'], 'PASS'))
+        if phase == 'select':
+            r['decision'] = 'dispatch'
+        if phase == 'execute' and f.get('gate') and f.get('gate') != 'hecate':
+            r['records'] = {g: self.record('gate', f, g) for g in guards['megistus']}
+        if phase == 'execute' and op == 'examiner.independent':
+            r['independent_witness'] = self.record('witness', f, actor='examiner-1')
+        if phase == 'execute' and op == 'horus.deliver':
+            r['recipient_effect'] = self.record('effect', f, actor='recipient-1')
+        if op == 'canary.actual':
+            r.update(reader=f['scope'][7:], receipt='fixture')
+        if op == 'canary.settle':
+            r.update(matrix='fixture', clear=True)
+        if op == 'reaper.inquire':
+            if 'child' in f:
+                r.update(owner=f['child']['owner'], finding='gap', grant='fixture',
+                         original_revision=f['revision'])
+            else:
+                r.update(findings=[], no_material_defect=True)
+        if op == 'horus.flash':
+            r['revision'] = f['revision'] + '+'
+        if op == 'horus.reopen':
+            r['readers'] = f['child']['readers']
+        if op == 'ada.rejoin':
+            r.update(caller_ticket=f['caller']['ticket'], healing_run=f['run'])
+        if op == 'horus.run_suite':
+            r.update(suite=f['suite']['sha256'], actor='runner-1', cases=[
+                dict(id='case-1', result='failed' if f.get('blank') else 'passed')])
+        if self.fault:
+            self.fault(op, f, r)
+        return r
+
+    # Reading the session.
+    def accepted(self, scope):
+        return {a for a in self.host.state['accepted'] if a.split('/')[1] == scope}
+
+    def complete_lane(self, scope):
+        nodes = [n['address'] for n in self.host.execution['nodes'] if n['scope'] == scope]
+        return bool(nodes) and set(nodes) <= set(self.host.state['accepted'])
+
+    def executed(self, scope=None, op=None):
+        return [c for c in self.calls if c[2] == 'execute'
+                and (scope is None or c[4] == scope) and (op is None or c[1] == op)]
+
+    def attempt(self, **kwargs):
+        """Run and return the hold message, or '' when the run completes."""
+        try:
+            self.host.run(**kwargs)
+        except Hold as error:
+            return str(error)
+        return ''
