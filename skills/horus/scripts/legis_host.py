@@ -454,6 +454,8 @@ class Run:
         require('healing' not in manifest, 'Healing needs a suspended parent')
         self.reductions = self.manifest.pop('testgen_reduction', {})
         self.execution = self.compile(self.manifest)
+        # What the compiler itself calls this execution; a repair's caller is checked against it.
+        self.compiled_identity = dict(self.execution['identity'])
         # Never inherit accepted delivery positions from a pre-gate session.
         self.execution['identity']['false_battery'] = BATTERY_VERSION
         scopes = {'ROOT'} | {'card:' + name for name in manifest['cards']}
@@ -2430,7 +2432,8 @@ class Run:
                      original_revision=original, readers=request['readers'],
                      ruled=[lane for lane, r in (self.state.get('rulings') or {}).items()
                             if lane.rpartition(':')[2] == owner])
-        program = self.compile(dict(self.manifest, healing=child))
+        program = self.compile(dict(self.manifest, healing=dict(
+            child, caller=dict(caller, identity=self.compiled_identity))))
         with self.lock:
             self.state['children'][child['run']] = child
             self.save()
