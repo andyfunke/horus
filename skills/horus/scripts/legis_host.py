@@ -333,6 +333,15 @@ class Run:
                  settings=None, binding=None, record=None, tools=None, slices=None, snapshot=None,
                  auditor=None, standing_rules=None):
         self.entries = installed(directory)
+        # Compile the very bytes checked against the Lovelace pin.
+        spell = 'scripts/parallax.py'
+        pin = load(ROOT/'pin-lock.json')['skills']['lovelace']['files'][spell]
+        source = Path(directory)/'lovelace'/spell
+        raw = source.read_bytes()
+        require(hashlib.sha256(raw).hexdigest() == pin['sha256'], 'changed Parallax')
+        namespace = {'__name__': 'ada_parallax'}
+        exec(compile(raw, str(source), 'exec'), namespace)
+        self.parallax = namespace['checkpoint']
         self.entries['horus'] = str(ROOT / ('SKILL.md' if (ROOT/'SKILL.md').exists() else 'PROCEDURE.md'))
         root = Path(directory)
         self.compile = module(root/'legis/scripts/legis.py')['compile_rail']
@@ -1086,6 +1095,18 @@ class Run:
                     read_standing_rules='Read the file named in `standing_rules` before anything '
                                         'else. It binds this step.')
 
+    def review_parallax(self, frame):
+        ticket, revision = frame['ticket'], frame['revision']
+        reader = self.binding.get('ada.checkpoint', {}).get('parallax')
+        try:
+            data = reader(ticket, revision) if reader is not None else None
+            result = self.parallax(ticket, revision, data)
+            ref = self.put('parallax', dict(ticket=ticket, revision=revision,
+                                            evidence=data, result=result))
+        except (OSError, ValueError, TypeError, LookupError) as exc:
+            raise Hold('unreadable Parallax evidence') from exc
+        return dict(verdict=result['verdict'], trajectory=result['trajectory'], reference=ref)
+
     def invoke(self, actor, op, frame, phase):
         procedure, doctrine = self.entries.get(actor, actor), {}
         if actor in self.entries:
@@ -1098,6 +1119,9 @@ class Run:
         request = dict({k: v for k, v in frame.items() if k != 'standing_rules_keys'},
                        phase=phase, procedure=procedure, **doctrine, **rules,
                        read_reference=lambda reference: self.read(reference))
+        ada_review = (actor, op, phase) == ('lovelace', 'ada.checkpoint', 'review')
+        if ada_review:
+            request['parallax'] = self.review_parallax(frame)
         size = len(json.dumps({k: v for k, v in request.items() if not callable(v)},
                               sort_keys=True).encode())
         require(size <= self.settings['frame_limit_bytes'],
@@ -1110,6 +1134,8 @@ class Run:
             request['panoptic_delta'] = tunnel.circuit.update
         with self.lock:
             row = self.reserve(actor, op, frame, phase)
+            if ada_review:
+                row['parallax'] = dict(request['parallax'], reference=dict(request['parallax']['reference']))
             # Which keys this call held, so a record can be traced to exact bytes.
             row['keys'] = self.put('keys', dict(
                 script=frame.get('script', {}).get('key'),

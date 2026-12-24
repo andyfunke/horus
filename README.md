@@ -20,3 +20,12 @@ The [Panoptic Tunnel](skills/horus/references/panoptic.md) checks receipt bindin
 ## Archimedes
 
 [Archimedes in TestGen](skills/horus/references/legis.md#archimedes-in-testgen) binds Hecate occurrences to Megistus tests and Panoptic verification before freeze. Hosts must pass the case IDs to the witness writer and Born runner. Both core modules ship with the bridge.
+
+## Ada reviews
+
+A settled Lovelace review runs the pinned Parallax spell. Bind
+`binding["ada.checkpoint"]["parallax"]` to a trusted, read-only
+`reader(ticket, revision)` returning Ada's normalized evidence or None.
+The session stores the inputs and trace by reference. Ada receives the verdict,
+trajectory and reference. Missing evidence withholds reinforcement without
+changing execution authority. Panoptic continues to check Horus receipts.

@@ -273,15 +273,23 @@
       "repo": "https://github.com/andyfunke/Legis"
     },
     "lovelace": {
-      "commit": "ad7087a0d798df2377b91a88f94d2e4b2e24ad63",
+      "commit": "1196d82a4ea38eb61076860b92c596cc71c6a500",
       "files": {
         "SKILL.md": {
-          "bytes": 11680,
-          "git_blob": "440b42843b89aa2f983524c8fc15d97a950551df",
-          "git_commit": "ad7087a0d798df2377b91a88f94d2e4b2e24ad63",
+          "bytes": 12531,
+          "git_blob": "0e63ab1b71e3f0d2ddf9dbba1b55b6f794f7ceaa",
+          "git_commit": "1196d82a4ea38eb61076860b92c596cc71c6a500",
           "repo": "lovelace",
-          "sha256": "175db559d45e1d32522347bab79c962857d58ff4ad4b011d26d14a7cc233551a",
+          "sha256": "25ba99109ddb7ce4cb1b4c239c1fd8f518513c35ab601c131400f24a39fcaee6",
           "source_path": "skills/lovelace/SKILL.md"
+        },
+        "scripts/parallax.py": {
+          "bytes": 5262,
+          "git_blob": "a07586d2d93c05d8c8f1a7e87fe7e827c7fe87db",
+          "git_commit": "1196d82a4ea38eb61076860b92c596cc71c6a500",
+          "repo": "lovelace",
+          "sha256": "a165436fee1d8bea295484448408c4de88afe01b10bf878746a27a3328d4f5ba",
+          "source_path": "skills/lovelace/scripts/parallax.py"
         }
       },
       "repo": "https://github.com/andyfunke/lovelace"
