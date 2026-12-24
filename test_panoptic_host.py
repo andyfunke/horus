@@ -69,24 +69,24 @@ class Integration(unittest.TestCase):
     def test_ack_missing(self):
         self.evidence()
         self.events.pop()
-        with self.assertRaisesRegex(Hold, "Panoptic hold"):
+        with self.assertRaisesRegex(Hold, "Parallax hold"):
             self.invoke()
 
     def test_veto(self):
         self.evidence(False)
-        with self.assertRaisesRegex(Hold, "Panoptic hold"):
+        with self.assertRaisesRegex(Hold, "Parallax hold"):
             self.invoke()
 
     def test_stale(self):
         self.evidence()
         self.events[-1]["revision"] = "old"
-        with self.assertRaisesRegex(Hold, "conflicting Panoptic"):
+        with self.assertRaisesRegex(Hold, "conflicting Parallax"):
             self.invoke()
 
     def test_invalidated(self):
         self.evidence()
         self.events.append("invalidate")
-        with self.assertRaisesRegex(Hold, "Panoptic hold"):
+        with self.assertRaisesRegex(Hold, "Parallax hold"):
             self.invoke()
 
     def test_receipts(self):
