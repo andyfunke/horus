@@ -14,6 +14,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 # Limits proposed by the patch plan. Run(settings={...}) overrides any of them.
 SETTINGS = dict(
+    receipts=True,              # one contract receipt per contract per exchange; records only
     # Code first, run tests: paper gates are advisory, one report judges, only reds cost a model.
     code_first=True,
     frame_limit_bytes=120_000,
@@ -114,6 +115,10 @@ def _load_parallax():
 
 
 PARALLAX = _load_parallax()
+
+
+def _load_receipts():
+    return SimpleNamespace(**module(ROOT / 'scripts' / 'receipts.py'))
 
 
 def _load_archimedes():
@@ -406,6 +411,21 @@ def module(path):
     return scope
 
 
+RECEIPTS = _load_receipts()
+
+
+def receipting(host, step, *args):
+    """Every receipt call goes through here: it records, and never raises into the run."""
+    ledger = getattr(host, 'receipts', None)
+    if ledger is None:
+        return None
+    try:
+        return step(ledger, *args)
+    except Exception as error:
+        ledger.complain(error)
+        return None
+
+
 class Run:
     RateLimit = RateLimit
     Busy = Busy
@@ -485,6 +505,12 @@ class Run:
         self.scripts = root/'legis/scripts'
         self.keys = module(self.scripts/'keys.py')
         self.standing_rules = self.load_standing_rules(standing_rules)
+        self.receipts = None
+        if self.settings['receipts']:
+            contracts = root/'legis/references/contracts.json'
+            self.receipts = RECEIPTS.Ledger(
+                self.directory/'canary-box/receipts',
+                RECEIPTS.Book(contracts, self.keys['supergit']()), self.note)
         # Keyed spec and doctrine pieces. A worker is handed its own pieces and no whole file.
         self.slicer = module(root/'legis/scripts/slices.py')
         flow = root/'legis/scripts/flow.py'
@@ -536,6 +562,49 @@ class Run:
         self.canonical = observer['canonical']
         self.canary = observer['Canary'](
             self.directory, manifest['authority'], manifest['execution'])
+        if not resume:
+            receipting(self, self._receipt_start)
+
+    # Contract receipts. These methods only read the run; receipts.py writes.
+
+    def bounded(self, tree):
+        return bounded(tree, self.settings['case_limit'], self.settings['case_bytes'])
+
+    def _receipt_start(self, ledger):
+        where = RECEIPTS.occurrence(dict(revision=self.manifest['authority'],
+                                         run=self.manifest['execution']))
+        for name, patron, names in (
+                ('chiron', 'chiron-constellation', ['R.run', 'IN.pins', 'chiron.guards']),
+                ('legis', 'legis', ['R.run', 'IN.pins'])):
+            x = ledger.open('start/' + name, names, where, patron, mode='library')
+            ledger.judge(x, 'R.run', 'PASS')
+            ledger.judge(x, 'IN.pins', 'PASS')
+            ledger.close(x)
+
+    def _receipt_open(self, ledger, actor, op, frame, phase, rules):
+        eid = f"{frame['ticket']}/{phase}"
+        x = ledger.open(eid, ledger.book.names(op, frame, phase, rules),
+                        RECEIPTS.occurrence(frame, phase), actor,
+                        mode='script' if frame.get('mechanical') else 'worker',
+                        key=(frame['ticket'], phase))
+        x.spec_line = (frame.get('slice') or {}).get('keys')
+        step = f"{frame.get('run')}/{frame.get('address')}#{frame.get('attempt', 0)}"
+        x.node = lambda: self.state.get('ast', {}).get(step)
+        return x
+
+    def _receipt_rule(self, ledger, eid, names, frame, phase, patron, ticket=None):
+        where = RECEIPTS.occurrence(dict(frame, ticket=ticket), phase)
+        x = ledger.open(eid, names, where, patron, mode='rule',
+                        key=(ticket or eid, phase))
+        step = f"{frame.get('run')}/{frame.get('address')}#{frame.get('attempt', 0)}"
+        x.node = lambda: self.state.get('ast', {}).get(step)
+        return x
+
+    def _receipt_refs(self, ledger, x, name, value):
+        if x is not None:
+            clean = {k: v for k, v in value.items() if not callable(v)} \
+                if isinstance(value, dict) else value
+            x.refs[name] = self.put('receipt.' + name, clean)['sha256']
 
     # The AST: one node per step that transforms something, keyed through Supergit and held in
     # Legis's store. History is read by walking these hashes; nothing else repeats them.
@@ -613,8 +682,39 @@ class Run:
         if frame.get('operator') == 'megistus.gate_repair':
             steps.append(frame['address'].removesuffix('/repair'))
         slices = (frame.get('slice') or {}).get('keys') or []
+        ledger = getattr(self, 'receipts', None)
+        x = ledger and ledger.of(frame.get('exchange') or frame.get('ticket'), 'execute')
         if not judged and frame['operator'] in CANARIED:
-            self.lay_canaries(frame, result, step)        # before the bytes are hashed
+            problems = self.lay_canaries(frame, result, step)   # before the bytes are hashed
+            receipting(self, self._receipt_canary, x, result, problems)
+        try:
+            self._record_node(frame, result, status, edits, judged, step, steps, slices)
+        except Hold as error:
+            receipting(self, lambda ledger: ledger.nested(x, 'key', [
+                ('R.run', 'PASS', None, None), ('supergit.keyed', 'FAIL', str(error), None)],
+                'supergit', 'library'))
+            raise
+        receipting(self, lambda ledger: ledger.nested(x, 'key', [
+            ('R.run', 'PASS', None, None), ('supergit.keyed', 'PASS', None, None)],
+            'supergit', 'library'))
+
+    def _receipt_canary(self, ledger, x, result, problems):
+        files = result.get('files')
+        if x is None:
+            return
+        named = isinstance(files, (list, dict)) and any(
+            isinstance(p, str) and self.flow and os.path.isfile(p) and self.flow['product'](p)
+            for p in files)
+        if not self.flow:
+            ledger.judge(x, 'F.canary', 'HOLD', 'no canary tool is installed', 'none')
+        elif problems:
+            ledger.judge(x, 'F.canary', 'FAIL', '; '.join(problems[:4]))
+        else:
+            ledger.judge(x, 'F.canary', 'PASS')
+        if named:
+            ledger.nested(x, 'canary', [('R.run', 'PASS', None, None)], 'canary', 'library')
+
+    def _record_node(self, frame, result, status, edits, judged, step, steps, slices):
         with self.lock:
             node = dict(op=frame['operator'], step=step, to=frame.get('recipient'),
                         scope=frame.get('scope'), status=status, **{'from': self.parents(
@@ -667,10 +767,11 @@ class Run:
             self.note(f"not recorded: {frame['address']}: {type(error).__name__}: {error}")
 
     def lay_canaries(self, frame, result, step):
-        """A canary node on the AST for each marker. Flow is data, so this never holds a run."""
-        files = result.get('files')
+        """A canary node on the AST for each marker. Flow is data, so this never holds a run.
+        Returns what could not be marked."""
+        files, problems = result.get('files'), []
         if not self.flow or not isinstance(files, (list, dict)):
-            return
+            return problems
         for path in files:
             try:
                 if not (isinstance(path, str) and os.path.isabs(path) and os.path.isfile(path)
@@ -691,8 +792,11 @@ class Run:
                 for gap in gaps:
                     if gap['why'] != 'limit':
                         self.note(f"canary gap in {path}:{gap['line']}: {gap['why']}")
+                        problems.append(f"gap in {path}:{gap['line']}: {gap['why']}")
             except Exception as error:
                 self.note(f'no canaries in {path}: {error}')
+                problems.append(f'no canaries in {path}: {error}')
+        return problems
 
     def record_report(self, frame, body):
         """Heals and test corrections the report made, one node each, then the files it ran."""
@@ -991,6 +1095,14 @@ class Run:
         with self.lock:
             row = self.state.setdefault('false_battery', {})[ticket] = dict(verdict='HOLD')
             self.save()
+        ledger = getattr(self, 'receipts', None)
+        x = ledger and ledger.of(ticket, 'execute')
+
+        def battery(verdict, reason=None):
+            def write(ledger):
+                ledger.judge(x, 'IN.battery', verdict, reason)
+                ledger.nested(x, 'battery', [('R.run', 'PASS', None, None)], 'horus')
+            receipting(self, write)
         try:
             subject = self.release_subject(request)
             report = FALSE_BATTERY.run()
@@ -1002,7 +1114,9 @@ class Run:
             with self.lock:
                 row['reason'] = str(exc)[:500]
                 self.save()
+            battery('FAIL', row['reason'])
             raise Hold('false-battery: ' + row['reason']) from exc
+        battery('PASS')
         with self.lock:
             row.update(verdict='PASS', subject=subject, reference=ref, run=report['run'])
             self.save()
@@ -1263,14 +1377,45 @@ class Run:
             result = self.parallax(ticket, revision, frame.get('operator'), data, journal)
             ref = self.put('parallax', dict(ticket=ticket, revision=revision,
                                             evidence=data, execution=execution, result=result))
+            self.local.cast = (data, result, ref)
         except (OSError, ValueError, TypeError, LookupError) as exc:
             raise Hold('unreadable Parallax evidence') from exc
         return dict(verdict=result['verdict'], causal=result['causal'], trajectory=result['trajectory'], reference=ref)
+
+    def _receipt_parallax(self, ledger, parent, frame):
+        cast, self.local.cast = getattr(self.local, 'cast', None), None
+        if parent is None:
+            return
+        if cast is None:
+            data, result, ref = None, dict(reason='unreadable evidence'), None
+        else:
+            data, result, ref = cast
+            parent.refs['evidence'].append(ref['sha256'])
+        ledger.nested(parent, 'parallax', [('R.run', 'PASS' if cast else 'FAIL', None if cast
+                                            else 'the cast did not finish', None)]
+                      + RECEIPTS.parallax_verdicts(frame, data, result), 'lovelace')
+
+    def _record_disposition(self, frame, decision, advice, row, x):
+        """record_ada with its own receipt."""
+        try:
+            self.record_ada(frame, decision, advice, row)
+        except Hold as error:
+            receipting(self, RECEIPTS.Ledger.judge, x, 'L.disposition', 'FAIL', str(error))
+            raise
+
+        def judged(ledger):
+            ledger.judge(x, 'L.disposition', 'PASS')
+            if x is not None:
+                x.refs['evidence'].append(row['ada_receipt']['sha256'])
+        receipting(self, judged)
 
     def record_ada(self, frame, decision, advice, row):
         try:
             receipt = self.ada_receipt(frame, decision, advice)
             receipt['phase'] = row['phase']
+            for part in ('effect', 'disposition'):       # linked by reference, not copied
+                if receipt.get(part) is not None:
+                    receipt[part] = self.put('ada.' + part, receipt[part])
             ref = self.put('ada.receipt', receipt)
         except (TypeError, ValueError, OSError) as exc:
             raise Hold('cannot bind Ada receipt') from exc
@@ -1293,22 +1438,58 @@ class Run:
                        phase=phase, procedure=procedure, **doctrine, **rules,
                        read_reference=lambda reference: self.read(reference))
         ada_review = (actor, op, phase) == ('lovelace', 'ada.checkpoint', 'review')
+        x = receipting(self, lambda ledger: self._receipt_open(
+            ledger, actor, op, frame, phase, bool(rules)))
+        stage = None        # the contract being judged, should this handoff be held
+
+        def judge(name, verdict, reason=None):
+            receipting(self, RECEIPTS.Ledger.judge, x, name, verdict, reason)
+        try:
+            return self._handoff(actor, op, frame, phase, request, rules, doctrine, ada_review,
+                                 binding=self.binding.get(op, {}), x=x, judge=judge)
+        finally:
+            # A step closes when it retires; a decision, or a send that failed, closes here.
+            failed = x is not None and x.verdicts.get('R.run', ('', ))[0] != 'PASS'
+            if phase in RECEIPTS.LOVELACE or failed:
+                receipting(self, RECEIPTS.Ledger.close, x)
+
+    def _handoff(self, actor, op, frame, phase, request, rules, doctrine, ada_review, binding,
+                 x, judge):
         if ada_review:
-            request['parallax'] = self.review_parallax(frame)
+            self.local.cast = None
+            try:
+                request['parallax'] = self.review_parallax(frame)
+            finally:
+                receipting(self, self._receipt_parallax, x, frame)
         size = len(json.dumps({k: v for k, v in request.items() if not callable(v)},
                               sort_keys=True).encode())
+        if size > self.settings['frame_limit_bytes']:
+            judge('IN.size', 'FAIL', f'{size} bytes')
         require(size <= self.settings['frame_limit_bytes'],
                 f'oversize handoff: {op} {phase} frame is {size} bytes')
-        self.permit(actor, op)
+        judge('IN.size', 'PASS')
+        try:
+            self.permit(actor, op)
+        except Hold as error:
+            judge('IN.tools', 'FAIL', str(error))
+            raise
+        judge('IN.tools', 'PASS')
         tunnel = None
-        binding = self.binding.get(op, {})
         if phase == 'execute' and ('parallax_observer' in binding or 'panoptic' in binding):
             require(not ('parallax_observer' in binding and 'panoptic' in binding),
                     'ambiguous observer')
             tunnel = _Tunnel(binding.get('parallax_observer', binding.get('panoptic')), frame)
             request['parallax_delta'] = request['panoptic_delta'] = tunnel.circuit.update
         with self.lock:
-            row = self.reserve(actor, op, frame, phase)
+            try:
+                row = self.reserve(actor, op, frame, phase)
+            except Hold as error:
+                judge('IN.budget', 'FAIL', str(error))
+                raise
+            if getattr(self, 'manifest', {}).get('allowance'):
+                judge('IN.budget', 'PASS')
+            else:
+                judge('IN.budget', 'HOLD', 'no allowance is declared')
             if ada_review:
                 row['parallax'] = dict(request['parallax'], reference=dict(request['parallax']['reference']))
             # Which keys this call held, so a record can be traced to exact bytes.
@@ -1321,18 +1502,45 @@ class Run:
                 recipient=actor, operator=op, phase=phase, revision=frame['revision'],
                 lane=getattr(self.local, 'lane', None))
             self.save()
-        reply = self.send(actor, op, request, row)
+        judge('IN.pins', 'PASS')      # verified when the run was bound, scripts by key since
+        told = receipting(self, lambda ledger: ledger.book.reply_contract(op, frame, phase))
+        if told:
+            request['reply_contract'] = told      # after the size measure, so limits are unchanged
+            judge('IN.told', 'PASS')
+        receipting(self, self._receipt_refs, x, 'request', request)
+        try:
+            reply = self.send(actor, op, request, row)
+        except BaseException as error:
+            battery = x is not None and x.verdicts.get('IN.battery', ('', ))[0] == 'FAIL'
+            judge('R.run', 'HOLD' if battery else 'FAIL', f'{type(error).__name__}: {error}')
+            raise
+        judge('R.run', 'PASS')
+        receipting(self, self._receipt_refs, x, 'reply', reply)
+        receipting(self, RECEIPTS.judge_reply, x, self, frame, reply, phase)
+        if op in ('megistus.code',) and isinstance(reply, dict) and reply.get('files'):
+            receipting(self, RECEIPTS.Ledger.add, x, 'F.files', 'F.canary')
+            receipting(self, lambda ledger: ledger.judge(
+                x, 'F.files', *RECEIPTS.files(ledger, self, frame, reply)))
         self.settle_usage(row, reply)
         require(isinstance(reply, dict) and reply.get('ticket') == frame['ticket']
                 and reply.get('evidence') and reply.get('consumed') is True,
                 f'{op}: missing evidence, unconsumed or wrong ticket')
         if tunnel is not None:
-            tunnel.check()
+            def observed(verdict, reason=None):
+                receipting(self, lambda ledger: ledger.nested(x, 'observer', [
+                    ('R.run', 'PASS', None, None), ('observer.complete', verdict, reason, None)],
+                    'horus'))
+            try:
+                tunnel.check()
+            except Hold as error:
+                observed('FAIL', str(error))
+                raise
+            observed('PASS')
             with self.lock:
                 row['execution'] = self.put('parallax.execution', tunnel.journal)
                 self.save()
         if (actor, op) == ('lovelace', 'ada.checkpoint'):
-            self.record_ada(frame, reply, row['parallax'] if ada_review else None, row)
+            self._record_disposition(frame, reply, row['parallax'] if ada_review else None, row, x)
         return copy.deepcopy(reply)
 
     def cases(self, node, result):
@@ -1465,6 +1673,9 @@ class Run:
         if clean:
             selection = dict(ticket=frame['ticket'], decision='dispatch', imminent=node['output'],
                              epochal=node.get('job') or 'healing', evidence='rule: clean step')
+            receipting(self, lambda ledger: ledger.close(self._receipt_rule(
+                ledger, frame['ticket'] + '/select', ['R.run', 'R.bound', 'L.select', 'L.disposition'],
+                frame, 'select', 'lovelace', frame['ticket'])))
         else:
             selection = self.invoke('lovelace','ada.checkpoint',frame,'select')
         require(selection.get('decision') == 'dispatch' and selection.get('imminent')
@@ -1492,6 +1703,13 @@ class Run:
         judged = self.judged(frame) if node.get('gate') else None
         before = self.judged_files(frame) if node.get('gate') else None
         result = self.invoke(node['recipient'], node['operator'], frame, 'execute')
+        ledger = getattr(self, 'receipts', None)
+        x = ledger and ledger.of(frame['ticket'], 'execute')
+
+        def judge(name, verdict, reason=None, exchange=x):
+            receipting(self, RECEIPTS.Ledger.judge, exchange, name, verdict, reason)
+        judge('R.readonce', 'PASS' if len(observed) == 1 else 'FAIL',
+              'the instruction was not read exactly once')
         if node.get('gate'):
             # Hashed here, whatever the host passes and whatever the judge answered.
             after = {p: self.file_sha(p) for p in before}
@@ -1502,6 +1720,10 @@ class Run:
             result = dict(result, edited=bool(result.get('edited') or result.get('changed'))
                           or bool(tampered) or self.judged(frame) != judged, tampered=tampered)
             frame['judged_files'] = (before, after)
+            if result['edited']:
+                judge('G.readonly', 'FAIL', 'the judged files changed')
+            else:
+                judge('G.readonly', 'PASS')
         require(result.get('output') == node['output'] and 'value' in result, 'wrong output')
         del frame['read_instruction']
         require(len(observed)==1, 'recipient skipped instruction')
@@ -1510,14 +1732,35 @@ class Run:
         if node['operator'] == 'horus.run_suite' and not central:
             # The same suite again with the public entry blanked; it has to notice.
             blank = self.invoke(node['recipient'], node['operator'], dict(frame, blank=True), 'blank')
+            blanked = ledger and ledger.of(frame['ticket'], 'blank')
+            ran, emptied = RECEIPTS.read_cases(result.get('cases')), \
+                RECEIPTS.read_cases(blank.get('cases'))
+            red = bool(ran and emptied) and ran.keys() == emptied.keys() \
+                and 'failed' in emptied.values()
+            judge('suite.blank_red', 'PASS' if red else 'FAIL',
+                  None if red else 'the suite did not fail with its entry blanked', blanked)
+            receipting(self, RECEIPTS.Ledger.close, blanked)
             require(blank.get('output') == node['output'] and blank.get('suite') == result.get('suite'),
                     'blank run of a different suite')
             result = dict(result, value=result.get('cases'), blank_cases=blank.get('cases'))
         frame.update(selection=selection, observation=observed[0])
         require(not self.canary.observer_gaps, 'missing observation')
         frame['result'] = result
-        rejected = self.judge_born(frame, result) if node['operator'] == BORN and self.born_on() \
-            else None
+        rejected = None
+        if node['operator'] == BORN and self.born_on():
+            def born(report, marks, reason=None):
+                judge('born.report', report, reason)
+                judge('born.marks', marks, reason)
+                receipting(self, lambda ledger: ledger.nested(x, 'archimedes', [
+                    ('R.run', 'PASS', None, None),
+                    ('arch.coverage', marks, reason, None)], 'archimedes'))
+            try:
+                rejected = self.judge_born(frame, result)
+            except Hold as error:
+                born('FAIL', 'HOLD', str(error))
+                raise
+            born('PASS', 'FAIL' if rejected else 'PASS',
+                 f'{len(rejected)} tests rejected' if rejected else None)
         if central:
             try:
                 self.judge_report(frame, result)  # a red report holds here: no decision to take
@@ -1542,7 +1785,21 @@ class Run:
         with self.lock:
             row = next(r for r in reversed(self.state['ledger'])
                        if r['ticket'] == ticket and r['phase'] == 'execute')
-        self.record_ada(frame, review, self.review_parallax(frame), row)
+        decided = receipting(self, lambda ledger: self._receipt_rule(
+            ledger, ticket + '/review', ['R.run', 'R.bound', 'L.decision', 'L.disposition'],
+            frame, 'review', 'lovelace', ticket))
+        self.local.cast = None
+        try:
+            advice = self.review_parallax(frame)
+        except Hold as error:
+            # No worker was asked anything here, so a broken reader is recorded, not fatal.
+            self.note(f"{node['address']}: {error}")
+            advice = dict(verdict='HOLD', causal='HOLD', trajectory='OBSERVE', reference=None)
+        receipting(self, self._receipt_parallax, decided, frame)
+        try:
+            self._record_disposition(frame, review, advice, row, decided)
+        finally:
+            receipting(self, RECEIPTS.Ledger.close, decided)
         return frame, result, review
 
     def judged(self, frame):
@@ -1822,6 +2079,8 @@ class Run:
         return op in PRODUCERS or (self.code_first and op == 'megistus.lower_code')
 
     def retire(self, frame, result, action):
+        if action != 'gate repair':       # a repair is recorded after it retires
+            receipting(self, RECEIPTS.Ledger.close_ticket, frame['ticket'])
         with self.lock:
             del self.state['active'][frame['ticket']]
             self.state['history'].append([frame['run'],frame['address'],frame['ticket'],
@@ -2100,7 +2359,27 @@ class Run:
             reply=None, canaries=None, changed=None, modules=None, gate_notes={},
             registry=audit['registry'](self.directory),
             asked_before=bool(last and last['open']))
-        ask = backup.bounded(self.auditor, self.settings['silent_seconds'])
+        asks = []
+
+        def heard(packet):
+            if self.receipts is None:
+                return self.auditor(packet)
+            ticket = uuid4().hex
+            x = receipting(self, lambda ledger: ledger.open(
+                f'audit/{lanes[0]}', ['R.run', 'R.bound', 'audit.usable', 'audit.delivered'],
+                RECEIPTS.occurrence(dict(ticket=ticket, address=lanes[0])), 'ariadne'))
+            asks.append(x)
+            try:
+                reply = self.auditor(dict(packet, ticket=ticket))
+            except BaseException as error:
+                receipting(self, RECEIPTS.Ledger.judge, x, 'R.run', 'FAIL', str(error))
+                raise
+            receipting(self, RECEIPTS.Ledger.judge, x, 'R.run', 'PASS')
+            bound = isinstance(reply, dict) and reply.get('ticket') == ticket and 'value' in reply
+            receipting(self, RECEIPTS.Ledger.judge, x, 'R.bound', 'PASS' if bound else 'FAIL',
+                       None if bound else 'the answer is not in the reply envelope')
+            return reply['value'] if bound else reply
+        ask = backup.bounded(heard, self.settings['silent_seconds'])
         record, failed = None, None
         for attempt in (1, 2):              # the second is one retry with a fresh worker
             try:
@@ -2108,6 +2387,10 @@ class Run:
                 failed = record and record.get('unusable')
             except Exception as error:
                 failed = f'{type(error).__name__}: {error}'
+            if asks:
+                receipting(self, RECEIPTS.Ledger.judge, asks[-1], 'audit.usable',
+                           'FAIL' if failed else 'PASS' if record else 'HOLD', failed)
+                receipting(self, RECEIPTS.Ledger.close, asks[-1])
             if not failed:
                 break
             self.note(f'ariadne gave no usable answer on {lanes[0]}: {failed}')
@@ -2288,6 +2571,7 @@ class Run:
                         self.note(f"{node['address']}: repair left changed files unowned: {lost}")
                         continue
                 self.record_step(made, reply)
+                receipting(self, RECEIPTS.Ledger.close_ticket, made['ticket'])
                 if mark in record['seen']:
                     self.note(f"{node['address']}: repeated repair dropped")
                     continue
@@ -2380,8 +2664,15 @@ class Run:
                           if n['scope'] != 'CUT' or p in outputs or p in self.state['accepted']}
             if self.by_rule(n, context):
                 outputs[n['address']] = self.pass_by_rule(n, run, revision, outputs)
-                self.record_step(dict(n, run=run, attempt=0, operator=n['operator']),
+                ruled = dict(n, run=run, attempt=0, operator=n['operator'], revision=revision)
+                eid = f"rule/{run}/{n['address']}"
+                x = receipting(self, lambda ledger: self._receipt_rule(
+                    ledger, eid, ledger.book.names(n['operator'], ruled, 'execute')[len(RECEIPTS.IN):]
+                    + (['F.files', 'F.canary'] if n['operator'] == 'megistus.code' else []),
+                    ruled, 'execute', n['recipient']))
+                self.record_step(dict(ruled, exchange=eid),
                                  outputs[n['address']] | {'files': []})
+                receipting(self, RECEIPTS.Ledger.close, x)
                 pos += 1
                 if saved is not None:
                     with self.lock:
@@ -2706,6 +2997,11 @@ class Run:
                 self.state['jobs'][job] = dict(decision='accept', current=True,
                                                evidence='rule: code first', residuals=residuals)
                 self.save()
+            receipting(self, lambda ledger: ledger.close(self._receipt_rule(
+                ledger, f'rule/{run}/{job}/admit',
+                ['R.run', 'R.bound', 'L.admit', 'L.disposition'],
+                dict(run=run, address=job, revision=revision, operator='ada.checkpoint'),
+                'admit', 'lovelace')))
             return
         self.local.lane, self.local.address = job + '/admission', job
         try:
@@ -2722,6 +3018,12 @@ class Run:
             self.local.lane = None
 
     def drive(self, capacity):
+        try:
+            return self._drive(capacity)
+        finally:
+            receipting(self, RECEIPTS.Ledger.flush)
+
+    def _drive(self, capacity):
         run = self.manifest['execution']
         rev = self.manifest['authority']
         lanes = self.lanes()
