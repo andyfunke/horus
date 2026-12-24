@@ -946,6 +946,7 @@ class Run:
     def release_subject(self, request):
         """Bind the actual release occurrence and replay every current TestGen join."""
         require(self.born_on() and not self.open_findings(), 'unqualified release')
+        require(not self.state['deferred'], 'unresolved release lanes')
         names = list(self.manifest['cards']) + ['ROOT']
         require(set(self.state['frozen']) == set(names), 'missing frozen TestGen scope')
         proofs = {}
@@ -2773,7 +2774,7 @@ class Run:
         return self.state['jobs']
 
     def partial(self, lanes, run, revision, waiting):
-        """Ship what was accepted with the residual list; the session stays resumable."""
+        """Keep the accepted work and residuals local for resumption."""
         residuals = [dict(lane=k, state='deferred', address=v['address'], reason=v['reason'])
                      for k, v in sorted(self.state['deferred'].items())]
         lanes = self.lanes()
@@ -2785,30 +2786,14 @@ class Run:
                                   on=on or ', '.join(sorted(self.state['deferred'])[:3])))
         residuals += [dict(finding=k, state='unanswered', owner=self.state['findings'][k]['owner'],
                            reason='unanswered finding: ' + k) for k in self.open_findings()]
-        package = dict(accepted=self.bundle(self.state['accepted']), residuals=residuals)
-        self.state['partial'] = dict(residuals=residuals,
-                                     accepted=sorted(self.state['accepted']), shipped=None)
+        # A withheld release must not fall through to a second shipping channel.
+        self.state['partial'] = dict(residuals=residuals, shipped=None,
+                                     accepted=sorted(self.state['accepted']),
+                                     refused='unqualified release',
+                                     continuation=self.put('continuation', dict(
+                                         accepted=self.bundle(self.state['accepted']),
+                                         residuals=residuals)))
         self.save()
-        # A withheld release cannot fall through to a second shipping channel.
-        if any(r['verdict'] != 'PASS' for r in self.state.get('false_battery', {}).values()):
-            self.state['partial']['refused'] = 'false-battery withheld release'
-            self.save()
-        elif package['accepted']:
-            node = dict(address='Delivery/ROOT/partial', operator='horus.partial', job='Delivery',
-                        scope='ROOT', requires=[], **self.book['operators']['horus.partial'])
-            key = self.local.lane = 'Delivery/partial'
-            self.local.closing = True
-            try:
-                result = self.lane([node], run, revision, dict(package))
-                self.state['partial']['shipped'] = result[node['address']]['evidence']
-            except Hold as error:
-                self.defer(key, node['address'], str(error), False)
-                self.state['partial']['refused'] = str(error)
-                del self.state['deferred'][key]
-            finally:
-                self.local.lane = None
-                self.local.closing = False
-            self.save()
         reasons = [f"{r['lane']}: {r['reason']}" if 'lane' in r else r['reason']
                    for r in residuals if 'reason' in r]
         reasons += [f"{r['lane']} waits for {r['on']}" for r in residuals if r.get('state') == 'waiting']

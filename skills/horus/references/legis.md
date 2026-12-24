@@ -125,3 +125,23 @@ Hecate enumerates once. After capping, Archimedes checks each declared input exa
 Both TestGen writers consume `frame.archimedes.reduction.classes`. Construct each oracle once per class. Exercise every member and retain all separate histories, controls, witnesses and writer obligations. Put the plan's `sha256` in each witness entry's `plan` and the covered IDs in its `inputs` array. The Born feature file keeps the original case roster. Each required writer must cover every input in every leaf before Panoptic can admit the proof. For large domains respect the ordinary frame budget. Repartition or run without compression if the frame is too large.
 
 Triple Hecate reduction applies to the oracle representation. R1 preserves every independently falsifiable duty. R2 shares identical expected answers under the same signature. R3 is unnecessary for this bounded cost objective. Strict improvement means fewer stored oracle classes than input rows. Equal counts describe an identity plan. The count excludes membership data, oracle derivation, validation and runtime work. The host checks witness declarations and Born marks. Independently trace calls to prove actual input coverage. The finite table cannot license skipping a raw input or transferring a verdict across histories.
+
+## Mandatory release
+
+Horus runs the pinned false-battery adapter before every delivery send, including
+a retry after a refused send. Only the host starts this check. Keep the release
+session, runner and evidence store outside worker control. Set
+`FALSE_BATTERY_HOME` to a trusted checkout after running `python3 battery.py`
+to stage its offline fixture. Otherwise the adapter fetches the pinned runner and
+fixture inputs from GitHub. Budget time for a complete run per delivery.
+
+The isolated regression suite uses the frozen pre-gate fixtures to prevent
+recursive delivery. Separately the host reconstructs this run's Born proofs for
+each card and ROOT, checks both root writer roles and compares the subject before
+and after the suite. Its reference binds authority, execution, attempt ticket,
+revision, inputs, declared files, frozen suites, report and accepted steps.
+Inspect `CanaryBox.json` → `false_battery` by ticket. Resolve the reference
+through the session store to read the 47 checks and 15 falsifiers.
+The recipient must use the exact qualified snapshot. Keep it immutable through
+the external effect. The gate cannot see undeclared files or undo a send.
+A hold saves a local continuation. No partial shipment is authorized.

@@ -27,7 +27,9 @@ class LaneControl(Stub):
         self.assertTrue(self.complete_lane('edge:c0-c1'))
         self.assertFalse(self.accepted('edge:c2-c3'), 'held card was wired')
         self.assertFalse(self.executed(op='horus.deliver'), 'delivered as qualified')
-        self.assertTrue(self.executed(op='horus.partial'), 'no partial package')
+        self.assertFalse(self.executed(op='horus.partial'))
+        self.assertTrue(self.host.state['partial']['residuals'])
+        self.assertIsNone(self.host.state['partial']['shipped'])
         self.assertFalse(self.host.complete)
         before = dict(self.host.state['accepted'])
 
@@ -98,12 +100,14 @@ class Handoff(Stub):
 
 
 class Spend(Stub):
-    def test_dispatch_stops_before_overspend_and_ships_partial(self):
+    def test_dispatch_stops_before_overspend_and_saves_partial(self):
         allowance = dict(calls=40, tokens=10_000)
         self.start(manifest(allowance=allowance), binding=declared())
         self.assertIn('allowance spent', self.attempt(capacity=3))
         self.assertLessEqual(len(self.calls), allowance['calls'])
-        self.assertTrue(self.executed(op='horus.partial'), 'no partial package')
+        self.assertFalse(self.executed(op='horus.partial'))
+        self.assertTrue(self.host.state['partial']['residuals'])
+        self.assertIsNone(self.host.state['partial']['shipped'])
         self.assertEqual(len(self.host.state['ledger']), len(self.calls))
 
     def test_unused_reservation_is_released_and_unknown_is_kept(self):
@@ -1008,7 +1012,8 @@ class Settle(Stub):
         message = self.findings(('gap-1', 'a'))
         self.assertIn('unanswered finding: gap-1', message)
         self.assertFalse(self.executed(op='horus.deliver'))
-        self.assertTrue(self.executed(op='horus.partial'))
+        self.assertFalse(self.executed(op='horus.partial'))
+        self.assertIsNone(self.host.state['partial']['shipped'])
 
     def test_unanswered_gate_failure_refuses_delivery_and_is_named(self):
         def fail(op, f, r):

@@ -41,7 +41,10 @@ Follow [the swarm delivery contract](references/swarm-delivery.md). Dispatch as 
 
 Reconcile the independent expected graph against actual operations, consumed returns, current qualified tests and branch lineage. Record every open residual. Independently qualify the composed artifact and actual root effect. Archive exact defeated branches with evidence before authorized reduction.
 
-Deliver the requested qualified artifact or a recoverable partial result containing the saved continuation and failure evidence. A Genesis commission produces one parent. A separate native invocation under the same admitted specification produces its child, and the child produces the grandchild. Attribute host assistance separately from each installed runner's actual effects.
+Before dispatching delivery, require a fresh false-battery PASS and revalidate
+the exact TestGen, root integration and product evidence against the candidate.
+A missing, stale or failing check holds release. Save partial work, failure
+evidence and a continuation locally. Never ship an unqualified partial artifact. A Genesis commission produces one parent. A separate native invocation under the same admitted specification produces its child, and the child produces the grandchild. Attribute host assistance separately from each installed runner's actual effects.
 
 When an applicable God is missing, misrouted or fails to activate, treat that as a defect in the orchestration. Use the applicable Gods on the affected meta-level procedure, preserve the original failure and test the repair at its real recipient. Continue independently eligible work.
 
