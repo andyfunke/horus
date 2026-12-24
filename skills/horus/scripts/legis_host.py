@@ -101,19 +101,19 @@ def require(test, reason):
         raise Hold(reason)
 
 
-# Byte-identical to andyfunke/panoptic at a5c8c6b0010a323214e2e167421182873df41fd6.
-def _load_panoptic():
-    path = ROOT / 'scripts' / 'panoptic.py'
+# Byte-identical to andyfunke/parallax at bb21150b66adde9da99857d5bbfa6dabb76c70ed.
+def _load_parallax():
+    path = ROOT / 'scripts' / 'parallax.py'
     source = path.read_bytes()
     require(hashlib.sha256(source).hexdigest() ==
-            '5c3df9ede332a80e5b1d3d8ef4f952371cea18765aca0544be4b6660767f47a2',
-            'Panoptic source differs from the host pin')
-    scope = {'__name__': 'horus_panoptic'}
+            'd8fe8abfec5ff7ff7781c3f64a15a80677dd2d308bcd9b294d44ffcc26115c4f',
+            'Parallax source differs from the host pin')
+    scope = {'__name__': 'horus_parallax'}
     exec(compile(source, str(path), 'exec'), scope)
     return SimpleNamespace(**scope)
 
 
-PANOPTIC = _load_panoptic()
+PARALLAX = _load_parallax()
 
 
 def _load_archimedes():
@@ -254,7 +254,7 @@ def check_coverage(inventory, report, entries, known, ticket, revision, digest, 
     for (name, _), case in decoded.items():
         observed[case].append(name)
     plan = {case: (None, 'horus.born') for case in cases}
-    epoch = PANOPTIC.Epoch(ticket, revision, plan)
+    epoch = PARALLAX.Epoch(ticket, revision, plan)
     # These tickets record local verification work only. No remote read is inferred.
     for case in cases:
         epoch.observe(ticket, revision, case, 'horus.born', 'send')
@@ -270,7 +270,7 @@ def check_coverage(inventory, report, entries, known, ticket, revision, digest, 
         epoch.observe(*args, 'finish', passed=passed, evidence=digest)
         epoch.observe(*args, 'ack')
     decision = epoch.report()
-    require(decision['ascend'], 'Panoptic: missing qualified TestGen cases ' +
+    require(decision['ascend'], 'Parallax: missing qualified TestGen cases ' +
             repr(missing))
     return dict(inventory=inventory, tests=observed, writers=known, report=digest,
                 panoptic=decision, events=epoch.events)
@@ -282,15 +282,17 @@ class _Tunnel:
         ticket, revision = frame['ticket'], frame['revision']
         try:
             rules, initial, plan, self.read = policy(ticket, revision)
-            self.circuit = PANOPTIC.Circuit(rules, initial)
-            self.epoch = PANOPTIC.Epoch(ticket, revision, plan)
-            require(callable(self.read), 'missing Panoptic observer')
+            self.circuit = PARALLAX.Circuit(rules, initial)
+            self.epoch = PARALLAX.Epoch(ticket, revision, plan)
+            require(callable(self.read), 'missing Parallax observer')
         except (ValueError, TypeError, KeyError, AttributeError) as error:
-            raise Hold('invalid Panoptic binding') from error
+            raise Hold('invalid Parallax binding') from error
 
     def check(self):
         try:
+            self.journal = dict(plan=dict(self.epoch._plan), events=[])
             for event in self.read():
+                self.journal['events'].append(copy.deepcopy(event))
                 if event == 'seal':
                     self.epoch.seal()
                 elif event == 'invalidate':
@@ -298,9 +300,9 @@ class _Tunnel:
                 else:
                     self.epoch.observe(**event)
         except (TypeError, KeyError, ValueError) as error:
-            raise Hold('conflicting Panoptic evidence') from error
+            raise Hold('conflicting Parallax evidence') from error
         report = self.epoch.report()
-        require(report['ascend'], 'Panoptic hold: ' + repr(report['facts']))
+        require(report['ascend'], 'Parallax hold: ' + repr(report['facts']))
 
 
 def timeless(value):
@@ -420,7 +422,9 @@ class Run:
         require(hashlib.sha256(raw).hexdigest() == pin['sha256'], 'changed Parallax')
         namespace = {'__name__': 'ada_parallax'}
         exec(compile(raw, str(source), 'exec'), namespace)
-        self.parallax = namespace['checkpoint']
+        require(raw == (ROOT/'scripts/parallax.py').read_bytes(), 'Parallax version mismatch')
+        self.parallax = namespace['runner_review']
+        self.ada_receipt = namespace['decision_receipt']
         self.entries['horus'] = str(ROOT / ('SKILL.md' if (ROOT/'SKILL.md').exists() else 'PROCEDURE.md'))
         root = Path(directory)
         self.compile = module(root/'legis/scripts/legis.py')['compile_rail']
@@ -1252,12 +1256,29 @@ class Run:
         reader = self.binding.get('ada.checkpoint', {}).get('parallax')
         try:
             data = reader(ticket, revision) if reader is not None else None
-            result = self.parallax(ticket, revision, data)
+            with self.lock:
+                execution = next((row.get('execution') for row in reversed(self.state['ledger'])
+                                  if row['ticket'] == ticket and row['phase'] == 'execute'), None)
+            journal = self.read(execution) if execution else None
+            result = self.parallax(ticket, revision, frame.get('operator'), data, journal)
             ref = self.put('parallax', dict(ticket=ticket, revision=revision,
-                                            evidence=data, result=result))
+                                            evidence=data, execution=execution, result=result))
         except (OSError, ValueError, TypeError, LookupError) as exc:
             raise Hold('unreadable Parallax evidence') from exc
-        return dict(verdict=result['verdict'], trajectory=result['trajectory'], reference=ref)
+        return dict(verdict=result['verdict'], causal=result['causal'], trajectory=result['trajectory'], reference=ref)
+
+    def record_ada(self, frame, decision, advice, row):
+        try:
+            receipt = self.ada_receipt(frame, decision, advice)
+            receipt['phase'] = row['phase']
+            ref = self.put('ada.receipt', receipt)
+        except (TypeError, ValueError, OSError) as exc:
+            raise Hold('cannot bind Ada receipt') from exc
+        with self.lock:
+            if advice is not None:
+                row['parallax'] = copy.deepcopy(advice)
+            row['ada_receipt'] = ref
+            self.save()
 
     def invoke(self, actor, op, frame, phase):
         procedure, doctrine = self.entries.get(actor, actor), {}
@@ -1281,9 +1302,11 @@ class Run:
         self.permit(actor, op)
         tunnel = None
         binding = self.binding.get(op, {})
-        if phase == 'execute' and 'panoptic' in binding:
-            tunnel = _Tunnel(binding['panoptic'], frame)
-            request['panoptic_delta'] = tunnel.circuit.update
+        if phase == 'execute' and ('parallax_observer' in binding or 'panoptic' in binding):
+            require(not ('parallax_observer' in binding and 'panoptic' in binding),
+                    'ambiguous observer')
+            tunnel = _Tunnel(binding.get('parallax_observer', binding.get('panoptic')), frame)
+            request['parallax_delta'] = request['panoptic_delta'] = tunnel.circuit.update
         with self.lock:
             row = self.reserve(actor, op, frame, phase)
             if ada_review:
@@ -1305,6 +1328,11 @@ class Run:
                 f'{op}: missing evidence, unconsumed or wrong ticket')
         if tunnel is not None:
             tunnel.check()
+            with self.lock:
+                row['execution'] = self.put('parallax.execution', tunnel.journal)
+                self.save()
+        if (actor, op) == ('lovelace', 'ada.checkpoint'):
+            self.record_ada(frame, reply, row['parallax'] if ada_review else None, row)
         return copy.deepcopy(reply)
 
     def cases(self, node, result):
@@ -1510,6 +1538,11 @@ class Run:
                           evidence='rule: guards passed')
         else:
             review = self.invoke('lovelace','ada.checkpoint',frame,'review')
+            return frame, result, review
+        with self.lock:
+            row = next(r for r in reversed(self.state['ledger'])
+                       if r['ticket'] == ticket and r['phase'] == 'execute')
+        self.record_ada(frame, review, self.review_parallax(frame), row)
         return frame, result, review
 
     def judged(self, frame):
@@ -1550,7 +1583,7 @@ class Run:
         facts = dict(kind=body.get('kind') == kind, ticket=body.get('ticket') == frame['ticket'],
                      revision=body.get('revision') == frame['revision'], gate=body.get('gate') == gate,
                      passed=body.get('verdict') == 'PASS', actor=bool(body.get('actor')))
-        circuit = PANOPTIC.Circuit({'bound': PANOPTIC.conjunction(facts)}, facts)
+        circuit = PARALLAX.Circuit({'bound': PARALLAX.conjunction(facts)}, facts)
         require(circuit.update({})[0]['bound'],
                 f'{kind} record does not back this {gate or "claim"}')
         return body

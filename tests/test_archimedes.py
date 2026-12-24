@@ -48,9 +48,9 @@ class Archimedes(Stub):
             return legis_host.check_coverage(inventory, dict(marks=marks),
                 {'x': {'case': 'a'}, 'y': {'case': second}}, writers, 'T', 'R', 'D', integration)
         self.assertTrue(check('b')['panoptic']['ascend'])
-        with self.assertRaisesRegex(Hold, 'Panoptic'):
+        with self.assertRaisesRegex(Hold, 'Parallax'):
             check('a')
-        with self.assertRaisesRegex(Hold, 'Panoptic'):
+        with self.assertRaisesRegex(Hold, 'Parallax'):
             check('b', True)
         marks[1] = marks[0]
         with self.assertRaisesRegex(Hold, 'duplicate'):

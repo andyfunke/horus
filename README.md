@@ -13,13 +13,13 @@ Give the agent an authorized specification and actual host tools. Horus coordina
 
 The optional [portable ledger utility](utilities/chiron-ledgers/SKILL.md) demonstrates deterministic local storage. Its availability does not determine whether Horus can act.
 
-## Panoptic
+## Parallax
 
-The [Panoptic Tunnel](skills/horus/references/panoptic.md) checks receipt bindings and provides an incremental predicate callback plus causal return checks for instrumented operators. Run `python -m unittest -v test_panoptic_host` from this checkout.
+The [Parallax Tunnel](skills/horus/references/panoptic.md) checks receipt bindings and provides an incremental predicate callback plus causal return checks for instrumented operators. Run `python -m unittest -v test_panoptic_host` from this checkout.
 
 ## Archimedes
 
-[Archimedes in TestGen](skills/horus/references/legis.md#archimedes-in-testgen) binds Hecate occurrences to Megistus tests and Panoptic verification before freeze. Hosts must pass the case IDs to the witness writer and Born runner. Both core modules ship with the bridge.
+[Archimedes in TestGen](skills/horus/references/legis.md#archimedes-in-testgen) binds Hecate occurrences to Megistus tests and Parallax verification before freeze. Hosts must pass the case IDs to the witness writer and Born runner. Both core modules ship with the bridge.
 
 ## Ada reviews
 
@@ -28,6 +28,6 @@ A settled Lovelace review runs the pinned Parallax spell. Bind
 `reader(ticket, revision)` returning Ada's normalized evidence or None.
 The session stores the inputs and trace by reference. Ada receives the verdict,
 trajectory and reference. Missing evidence withholds reinforcement without
-changing execution authority. Panoptic continues to check Horus receipts.
+changing execution authority. Parallax continues to check Horus receipts.
 
 For a pinned finite oracle, [reduce repeated expectations before writing tests](skills/horus/references/legis.md#finite-oracle-reduction-before-writing). The original occurrence roster and concrete checks survive the reduction.
