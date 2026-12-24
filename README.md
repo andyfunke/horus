@@ -16,3 +16,7 @@ The optional [portable ledger utility](utilities/chiron-ledgers/SKILL.md) demons
 ## Panoptic
 
 The [Panoptic Tunnel](skills/horus/references/panoptic.md) checks receipt bindings and provides an incremental predicate callback plus causal return checks for instrumented operators. Run `python -m unittest -v test_panoptic_host` from this checkout.
+
+## Archimedes
+
+[Archimedes in TestGen](skills/horus/references/legis.md#archimedes-in-testgen) binds Hecate occurrences to Megistus tests and Panoptic verification before freeze. Hosts must pass the case IDs to the witness writer and Born runner. Both core modules ship with the bridge.

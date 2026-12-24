@@ -51,8 +51,15 @@ def write_tests(workspace, f, text=None):
     (folder/'src').mkdir(exist_ok=True)
     name, default, witness = ('test_int', INTEGRATION, WITNESS_I) \
         if f['operator'] == 'megistus.root_integration_testgen' else ('test_x', GOOD, WITNESS)
-    (folder/'tests'/(name + '.py')).write_text(default if text is None else
-                                                text.replace('class T', 'class I') if name == 'test_int' else text)
+    source = default if text is None else text.replace('class T', 'class I') if name == 'test_int' else text
+    test, entry = next(iter(witness['tests'].items()))
+    witness = {'tests': {}}
+    for i, case in enumerate(f['archimedes']['cases']):
+        suffix = f'_{i}' if i else ''
+        witness['tests'][test + suffix] = dict(entry, case=case)
+        if i:
+            source += '    def test_add' + suffix + '(self):\n        self.assertEqual(add(2, 3), 5)\n'
+    (folder/'tests'/(name + '.py')).write_text(source)
     (folder/'tests'/(name + '.witness.json')).write_text(json.dumps(witness))
     return [str(folder/'tests'/(name + '.py')), str(folder/'tests'/(name + '.witness.json'))]
 
@@ -68,11 +75,11 @@ def make_report(workspace, records, f):
     key = tuple(sorted((str(p.relative_to(folder)), hashlib.sha256(p.read_bytes()).hexdigest())
                        for p in folder.rglob('*') if p.is_file() and 'out' not in p.relative_to(folder).parts
                        and p.name != 'feature.json'))
-    ref = f'born-{len(records)}'
+    ref = f"born-{f['ticket']}"
     if key in BORN_CACHE:
         records[ref] = BORN_CACHE[key]
         return ref
-    feature = dict(name='stub', mode='new', tests=str(folder/'tests'), source=[str(folder/'src')],
+    feature = dict(name='stub', cases=f['born']['cases'], mode='new', tests=str(folder/'tests'), source=[str(folder/'src')],
                    modules=['pkg/calc.py'])
     (folder/'feature.json').write_text(json.dumps(feature))
     subprocess.run([sys.executable, '-B', str(Path(os.environ['PATRONS'])/'legis/scripts/born.py'),

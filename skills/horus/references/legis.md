@@ -88,3 +88,17 @@ Run(patrons_dir, manifest, session_dir, act, record=..., tools=..., binding=...,
 ## Panoptic observation
 
 Apply the [Panoptic binding](panoptic.md) at the existing execute position when commissioned. Freeze the duty plan before dispatch. Keep the observer outside worker control. A required missing binding holds that position. Retain independent examiner and recipient checks. Observation adds no scheduling position or waiver of the existing job barriers.
+
+## Archimedes in TestGen
+
+This contract applies to both code-first and judged runs. Hecate still enumerates once per entry. Horus loads the [Archimedes core](https://github.com/andyfunke/archimedes/blob/f93c20009e78e2adc157d9d31f9cc9bd6f954840/archimedes.py) from `scripts/archimedes.py` and the pinned [Panoptic observer](panoptic.md). Ship both beside the bridge. No second enumeration or model call occurs.
+
+1. At `megistus.testgen` and `megistus.root_integration_testgen`, read `frame.archimedes.cases`. Each key identifies a retained occurrence by scope, tree digest and path. Its value contains scope, path, JSON-encoded spec reference and title. Preserve cuts as explicit residuals. Treat equal titles as separate obligations. The joint tuple is a structural coverage requirement. Megistus must still challenge semantic adequacy, expected observations and the parent join in both directions.
+2. Write a discriminating test for each occurrence. Set each witness entry's `case` to its exact key alongside the usual right and wrong answers. Multiple tests can cover the same key. The integration writer adds its own tests for the root obligations. Keep earlier root tests and witnesses.
+3. At each `horus.born` pass **copy frame.born.cases into the feature JSON as cases**. Use the pinned runner as above. An omitted case yields an unwritten rejection. Missing or inconsistent evidence holds the scope. Never invent a passing mark.
+4. Horus checks the current report against the declared tests, witnesses and roster. Archimedes reconstructs each test's occurrence from the validated mark and witness. Panoptic observes one local verification per retained leaf. Freeze requires all those checks to return and pass. The latest proof reference is in `CanaryBox.json → born → scope → archimedes`. Read it through Run.read. Compare its tree digest, cuts, test bindings, report digest, events and verdict at reuse. These observations concern the local evidence check only. Product execution and independent recipient evidence remain separate.
+5. For an older workspace with frozen marks lacking these bindings, requalify TestGen under the new contract before reuse. Preserve the old evidence. Pin changes require updating the byte checks in the bridge and the Chiron source register together.
+
+### Bidirectional checks
+
+From the promise, remove a leaf or swap an equal title and demand a rejection. From the observed mark, recover the exact occurrence and report. Vary unrelated file locations lawfully. Check both feature and integration writers, including the second root Born pass. Revoke the proof if the source tree, witness, script, mark or test changes. Passing all retained leaves leaves every cut outside the coverage claim.

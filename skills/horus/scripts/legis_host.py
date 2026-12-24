@@ -116,6 +116,87 @@ def _load_panoptic():
 PANOPTIC = _load_panoptic()
 
 
+def _load_archimedes():
+    # andyfunke/archimedes f93c20009e78e2adc157d9d31f9cc9bd6f954840
+    path = ROOT / 'scripts' / 'archimedes.py'
+    source = path.read_bytes()
+    require(hashlib.sha256(source).hexdigest() ==
+            '2cbaa4361a8ec5b7ef45353c1a59695d5ff042b6fa4ea9ddfd0cbd2435e77ac3',
+            'Archimedes source differs from the host pin')
+    scope = {'__name__': 'horus_archimedes'}
+    exec(compile(source, str(path), 'exec'), scope)
+    return SimpleNamespace(**scope)
+
+
+ARCHIMEDES = _load_archimedes()
+TEST_WRITERS = ('megistus.testgen', 'megistus.root_integration_testgen')
+
+
+def test_inventory(scope, reference, found):
+    """Bind each retained leaf to its exact tree and occurrence, including duplicate titles."""
+    rows, cuts = {}, []
+
+    def visit(node, path):
+        if node.get('cut'):
+            cuts.append(path)
+        if 'children' in node:
+            for i, child in enumerate(node['children']):
+                visit(child, f'{path}/{i}')
+        elif not node.get('cut'):
+            identity = json.dumps([scope, reference['sha256'], path]).encode()
+            case = hashlib.sha256(identity).hexdigest()
+            rows[case] = dict(scope=scope, path=path, title=node['title'],
+                              spec=json.dumps(node['spec'], sort_keys=True))
+
+    visit(found['tree'], 'root')
+    require(len(rows) == found['leaves'] > 0, 'inconsistent TestGen inventory')
+    groups = [('scope', 'path', 'spec', 'title')]
+    duties = ARCHIMEDES.interactions(rows, groups)
+    return dict(source=reference['sha256'], scope=scope, cuts=cuts,
+                cases={case: next(iter(items))[1] for case, items in duties.items()})
+
+
+def check_coverage(inventory, report, entries, known, ticket, revision, digest, integration):
+    """Observe the local join of validated Born marks and the frozen inventory."""
+    cases = inventory['cases']
+    marks = report['marks']
+    names = [m['test'] for m in marks]
+    require(len(set(names)) == len(names) and set(names) == set(known) == set(entries),
+            'Archimedes: duplicate or unmatched test, witness or mark')
+    require(all(isinstance(entries[t].get('case'), str) and entries[t]['case'] in cases
+                for t in names), 'Archimedes: witness names an unknown case')
+    require(all(m['verdict'] in ('BORN_RED', 'BORN_GREEN') for m in marks),
+            'Archimedes: unqualified mark')
+    require(names, 'Archimedes: empty test inventory')
+    # Reconstruct each obligation from an actual test occurrence and its qualified mark.
+    decoded = ARCHIMEDES.decoder(marks, lambda m: (m['test'], m['test_sha']),
+                                 lambda m: entries[m['test']]['case'])
+    observed = {case: [] for case in cases}
+    for (name, _), case in decoded.items():
+        observed[case].append(name)
+    plan = {case: (None, 'horus.born') for case in cases}
+    epoch = PANOPTIC.Epoch(ticket, revision, plan)
+    # These tickets record local verification work only. No remote read is inferred.
+    for case in cases:
+        epoch.observe(ticket, revision, case, 'horus.born', 'send')
+    epoch.seal()
+    missing = []
+    for case, tests in observed.items():
+        args = ticket, revision, case, 'horus.born'
+        epoch.observe(*args, 'start')
+        writers = {known[t] for t in tests}
+        passed = TEST_WRITERS[0] in writers and (not integration or TEST_WRITERS[1] in writers)
+        if not passed:
+            missing.append(case)
+        epoch.observe(*args, 'finish', passed=passed, evidence=digest)
+        epoch.observe(*args, 'ack')
+    decision = epoch.report()
+    require(decision['ascend'], 'Panoptic: missing qualified TestGen cases ' +
+            repr(missing))
+    return dict(inventory=inventory, tests=observed, writers=known, report=digest,
+                panoptic=decision, events=epoch.events)
+
+
 class _Tunnel:
     """One execute ticket. Worker deltas are advisory. The host owns observation."""
     def __init__(self, policy, frame):
@@ -436,6 +517,10 @@ class Run:
             outputs, paths, tampered = [], {}, []
             if 'value' in result:
                 outputs.append(self.value_key(frame['address'], result['value']))
+            if frame['operator'] == BORN:
+                proof = self.state['born'][frame['scope']]['archimedes']
+                if proof:
+                    outputs.append(self.value_key(frame['address'] + '/archimedes', proof))
             if judged:
                 before, after = judged
                 for path in sorted(before):
@@ -464,7 +549,8 @@ class Run:
             ref = self.node_put(node)
             self.state['ast'][step] = ref
             for path, sha in written.items():
-                self.state['owned'][path] = dict(sha=sha, step=step, scope=frame.get('scope'))
+                self.state['owned'][path] = dict(sha=sha, step=step, scope=frame.get('scope'),
+                                                 operator=frame['operator'])
             self.save()
 
     def record_refusal(self, frame, result):
@@ -1057,6 +1143,12 @@ class Run:
                 reference, leaves=found['leaves'], truncated=found['truncated'])
         return reference
 
+    def inventory(self, scope):
+        with self.lock:
+            ref = self.state['case_lists'].get(scope)
+        require(ref, 'missing Hecate inventory for ' + scope)
+        return test_inventory(scope, ref, self.read(ref))
+
     def perform(self, node, run, revision, context, inputs):
         key = run + '/' + node['address']
         with self.lock:
@@ -1103,9 +1195,18 @@ class Run:
         if not enumerating:
             # Some pinned procedures (Reaper step 5, Ada, Janus) still call Hecate themselves.
             frame['no_enumeration'] = NO_ENUMERATION
+        if node['operator'] in TEST_WRITERS:
+            inventory = self.inventory(node['scope'])
+            frame['archimedes'] = dict(inventory, instruction=(
+                'Each case maps to [scope, path, JSON spec, title]. Write a discriminating test '
+                'for each ID. Put its ID in the case field of each test witness. Preserve cuts.'))
         if node['operator'] == BORN:
             tests, witness = self.born_files(node['scope'])
-            frame['born'] = dict(tests=tests, witness=witness, scope=node['scope'], mode='new')
+            frame['integration'] = any(n['address'] in node['requires']
+                                       and n['operator'] == TEST_WRITERS[1]
+                                       for n in self.execution['nodes'])
+            frame['born'] = dict(cases=sorted(self.inventory(node['scope'])['cases']),
+                                 tests=tests, witness=witness, scope=node['scope'], mode='new')
         if node['operator'] == 'horus.run_suite':
             tested = self.tested(node['scope'])
             self.born_gate('ROOT' if tested == 'ROOT' else 'card:' + tested)
@@ -1335,7 +1436,7 @@ class Run:
         witness = [p for p in mine if p.endswith('.witness.json')]
         return sorted(p for p in mine if not p.endswith('.witness.json')), sorted(witness)
 
-    def born_check(self, scope, reply):
+    def born_check(self, scope, reply, ticket, revision, integration):
         """-> (invalid, rejected) for a report value. Nothing is run; hashes are compared."""
         require(isinstance(reply, str) and self.record,
                 'horus.born returned no report for ' + scope + ': the bound runner must run the '
@@ -1348,15 +1449,32 @@ class Run:
                 'record of the born report; run born.py and store its report file')
         reference, path = self.keys['script']('born.py', self.scripts)
         tests, witness = self.born_files(scope)
-        found = module(path)['check'](tests, witness, json.loads(row['bytes']))
-        return found['invalid'], found['rejected'], reference
+        inspector = module(path)
+        report = json.loads(row['bytes'])
+        inventory = self.inventory(scope)
+        found = inspector['check'](tests, witness, report, cases=inventory['cases'])
+        proof = None
+        if not found['invalid'] and not found['rejected']:
+            root = os.path.commonpath([str(Path(p).parent) for p in tests])
+            with self.lock:
+                owners = {p: self.state['owned'][p] for p in tests + witness}
+            require(all(self.file_sha(p) == o['sha'] for p, o in owners.items()),
+                    'TestGen file changed after the writer returned')
+            known = {t: owners[str(p)].get('operator')
+                     for t, (p, _, _) in inspector['declared'](root).items() if str(p) in tests}
+            entries = inspector['merged_witness'](witness)['tests']
+            require(all(isinstance(entry, dict) for entry in entries.values()),
+                    'invalid Archimedes witness')
+            proof = check_coverage(inventory, report, entries, known, ticket, revision,
+                                   row['sha256'], integration)
+        return found['invalid'], found['rejected'], reference, report, proof
 
     def judge_born(self, frame, result):
         """Refuse a report that does not fit the files; return the rejections it honestly holds."""
         scope = frame['scope']
-        invalid, rejected, script = self.born_check(scope, result.get('value'))
+        invalid, rejected, script, row, proof = self.born_check(
+            scope, result.get('value'), frame['ticket'], frame['revision'], frame['integration'])
         require(not invalid, 'born marks refused: ' + '; '.join(invalid[:6]))
-        row = json.loads(self.record(result['value'])['bytes'])
         base, attempt = f"{frame['run']}/{frame['address']}", frame.get('attempt', 0)
         with self.lock:
             # One node per test: the test's hash, the base, the right answer and each wrong answer
@@ -1374,7 +1492,9 @@ class Run:
                     out=[keep('mark', hashlib.sha256(json.dumps(m, sort_keys=True).encode()).hexdigest())],
                     paths={}))
             self.state.setdefault('born', {})[scope] = dict(
-                value=result['value'], script=script, rejected=len(rejected))
+                value=result['value'], script=script, rejected=len(rejected),
+                ticket=frame['ticket'], revision=frame['revision'], integration=frame['integration'],
+                archimedes=self.put(base + '/archimedes', proof) if proof else None)
             self.save()
         return rejected
 
@@ -1385,10 +1505,18 @@ class Run:
         with self.lock:
             held = self.state.get('born', {}).get(scope)
         require(held, 'no born marks for ' + scope + ': its tests cannot be frozen')
-        invalid, rejected, _ = self.born_check(scope, held['value'])
+        require(held.get('archimedes'), 'missing Archimedes proof for ' + scope)
+        invalid, rejected, _, _, proof = self.born_check(
+            scope, held['value'], held['ticket'], held['revision'], held['integration'])
         require(not invalid, 'born marks no longer fit ' + scope + ': ' + '; '.join(invalid[:6]))
         require(not rejected, 'rejected tests in ' + scope + ': '
                 + ', '.join(r['test'] for r in rejected[:6]))
+
+        try:
+            stored = self.read(held['archimedes'])
+        except OSError as error:
+            raise Hold('missing Archimedes evidence for ' + scope) from error
+        require(stored == json.loads(json.dumps(proof)), 'changed Archimedes evidence for ' + scope)
 
     def judge_suite(self, frame, result):
         """At least one case passed, none failed, and the blanked module made it fail."""
@@ -2095,9 +2223,12 @@ class Run:
                 self.record_step(frame, result, judged=frame.get('judged_files'))
                 if op == 'megistus.test_gate' and n['scope'].startswith('card:'):
                     self.freeze(n['scope'][5:], result['value'])
-                if op == 'megistus.root_integration_testgen':
+                if (op == BORN and pos and
+                        nodes[pos - 1]['operator'] == 'megistus.root_integration_testgen'):
+                    require(frame['integration'], 'missing root integration evidence')
+                    self.born_gate('ROOT')
                     with self.lock:
-                        self.state['frozen']['ROOT'] = result['value']
+                        self.state['frozen']['ROOT'] = outputs[nodes[pos - 1]['address']]['value']
                 if op == 'horus.run_suite' and not (self.code_first and n['scope'] == 'ROOT'):
                     # The run's own output is the Canary record.
                     record = dict(kind='suite', ticket=frame['ticket'], revision=frame['revision'],

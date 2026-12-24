@@ -7,6 +7,8 @@ description: Act as the Chiron Constellation control plane and superrunner. Orch
 
 Use [Panoptic](references/panoptic.md) for receipt binding and for any commissioned multi-node observation. Keep token activity distinct from predicate changes and hold an instrumented return until its declared causal work is discharged.
 
+For both TestGen writers and the Born runner follow [Archimedes in TestGen](references/legis.md#archimedes-in-testgen). The case bindings and Panoptic evidence check are mandatory even in code-first runs.
+
 **Standard order is code first ([Legis](references/legis.md)).** Where this document names a Megistus pass or judgment before the final one, or a Reaper inquiry outside Healing, the standard order passes it by rule. Only reds in the central report are healed.
 
 Use [Legis dispatch](references/legis.md) for every construction and Healing occurrence. Legis determines instruction order, Ada selects and consumes continuations, and Horus owns dispatch. The procedures below define the work at those positions. Preserve the compiled job barriers.
