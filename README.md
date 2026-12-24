@@ -11,4 +11,4 @@ Horus is the host-independent agent who executes the Genesis control plane and s
 
 Give the agent an authorized specification and actual host tools. Horus coordinates concurrent epochs, Testgen before Featuregen, Git and Supergit evidence, Canary observation, Reaper diagnosis, Flash Healing, Wright Brothers deferral and root qualification. Cloud and local agents apply the same operating instructions.
 
-The optional [local reference controller](local-reference/README.md) and [portable ledger utility](utilities/chiron-ledgers/SKILL.md) demonstrate deterministic local execution and storage. Their availability does not determine whether Horus can act.
+The optional [portable ledger utility](utilities/chiron-ledgers/SKILL.md) demonstrates deterministic local storage. Its availability does not determine whether Horus can act.
