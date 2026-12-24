@@ -51,12 +51,12 @@
       "repo": "https://github.com/andyfunke/janus"
     },
     "legis": {
-      "commit": "9d6dbfd9f6a29126dd1720b3c117e9008d50af8a",
+      "commit": "b5c36248210307a596d5fd2ef6231f156462980e",
       "files": {
         "SKILL.md": {
           "bytes": 2445,
           "git_blob": "269eb822959a4ea5b05d9c13a38bda84bc4d7ac4",
-          "git_commit": "9d6dbfd9f6a29126dd1720b3c117e9008d50af8a",
+          "git_commit": "b5c36248210307a596d5fd2ef6231f156462980e",
           "repo": "Legis",
           "sha256": "cb4b892339723bed16caab4adac4009117e8d3b2ec00710afad2b97b5d48d31d",
           "source_path": "skills/legis/SKILL.md"
@@ -64,7 +64,7 @@
         "references/Legis.json": {
           "bytes": 10281,
           "git_blob": "9b76f4a1a0842015551a3cd28206366434930848",
-          "git_commit": "9d6dbfd9f6a29126dd1720b3c117e9008d50af8a",
+          "git_commit": "b5c36248210307a596d5fd2ef6231f156462980e",
           "repo": "Legis",
           "sha256": "9e182959565c959adb66064524821da6b7f1bf5dda2301f74ba5f1b81e2fbbef",
           "source_path": "skills/legis/references/Legis.json"
@@ -72,7 +72,7 @@
         "references/PROCEDURE.md": {
           "bytes": 6094,
           "git_blob": "b7d840acf971c9a8649ffb6e1163084d35c20f1c",
-          "git_commit": "9d6dbfd9f6a29126dd1720b3c117e9008d50af8a",
+          "git_commit": "b5c36248210307a596d5fd2ef6231f156462980e",
           "repo": "Legis",
           "sha256": "3b3bde5f55e489fa72e72eb0a95a879a0f8c106ecf810541c599bd56ad17e5a1",
           "source_path": "skills/legis/references/PROCEDURE.md"
@@ -80,7 +80,7 @@
         "references/components.md": {
           "bytes": 2702,
           "git_blob": "10cab3d03f0499119d3802e8907e7ddc187a5e45",
-          "git_commit": "9d6dbfd9f6a29126dd1720b3c117e9008d50af8a",
+          "git_commit": "b5c36248210307a596d5fd2ef6231f156462980e",
           "repo": "Legis",
           "sha256": "78e1c574ace3e30b48388866685443efcfe27a347be106e68f8e316bbf9189b0",
           "source_path": "skills/legis/references/components.md"
@@ -88,7 +88,7 @@
         "scripts/legis.py": {
           "bytes": 4881,
           "git_blob": "207a3f54f2e8b0e9954a9046decc9419830ada8a",
-          "git_commit": "9d6dbfd9f6a29126dd1720b3c117e9008d50af8a",
+          "git_commit": "b5c36248210307a596d5fd2ef6231f156462980e",
           "repo": "Legis",
           "sha256": "bcb42f937d4f7db61c6af54524decd5d4504e71e3dc9cbd227da38035ea5f9f1",
           "source_path": "skills/legis/scripts/legis.py"
@@ -96,7 +96,7 @@
         "scripts/keys.py": {
           "bytes": 4186,
           "git_blob": "b67288167df1102ed7c3f2bfda31669535f8f694",
-          "git_commit": "9d6dbfd9f6a29126dd1720b3c117e9008d50af8a",
+          "git_commit": "b5c36248210307a596d5fd2ef6231f156462980e",
           "repo": "Legis",
           "sha256": "d062df3e0ae177dbd44cd1539ce1221e8b3b32b14a88a831bfa01838ffc27f6b",
           "source_path": "skills/legis/scripts/keys.py"
@@ -104,7 +104,7 @@
         "scripts/slices.py": {
           "bytes": 19333,
           "git_blob": "6aff5433b839fa90f8a2f6809b37bb9934349488",
-          "git_commit": "9d6dbfd9f6a29126dd1720b3c117e9008d50af8a",
+          "git_commit": "b5c36248210307a596d5fd2ef6231f156462980e",
           "repo": "Legis",
           "sha256": "fa514cb7ddda9e655deac22b284d5fef5e4e23a0aa35ed7c5fe07c808f103cda",
           "source_path": "skills/legis/scripts/slices.py"
@@ -112,7 +112,7 @@
         "scripts/export.py": {
           "bytes": 1841,
           "git_blob": "866626657a06e98ec0afd3dabebdfb64d670a967",
-          "git_commit": "9d6dbfd9f6a29126dd1720b3c117e9008d50af8a",
+          "git_commit": "b5c36248210307a596d5fd2ef6231f156462980e",
           "repo": "Legis",
           "sha256": "b01b153f66a9e0a3f3bb8defe31404152213ce48100fab41e89788eefc61fba8",
           "source_path": "skills/legis/scripts/export.py"
@@ -120,7 +120,7 @@
         "scripts/fetch.py": {
           "bytes": 2954,
           "git_blob": "1e64dddb9398bf4f5439dc9ddd6768c1a98fd6bb",
-          "git_commit": "9d6dbfd9f6a29126dd1720b3c117e9008d50af8a",
+          "git_commit": "b5c36248210307a596d5fd2ef6231f156462980e",
           "repo": "Legis",
           "sha256": "e4b4cda423ba5f5d6347ce75ac72d6f48d16e063765f7ca29e5850f65fa8aaf5",
           "source_path": "skills/legis/scripts/fetch.py"
@@ -128,7 +128,7 @@
         "scripts/run_suite.py": {
           "bytes": 9222,
           "git_blob": "5880f0cedc8ab755414793f856ea50ec814a6e73",
-          "git_commit": "9d6dbfd9f6a29126dd1720b3c117e9008d50af8a",
+          "git_commit": "b5c36248210307a596d5fd2ef6231f156462980e",
           "repo": "Legis",
           "sha256": "d44f276a14d34cf74cc35a43287a5408e03a0a24bb3eb6fa25b7de7f8aa12583",
           "source_path": "skills/legis/scripts/run_suite.py"
@@ -136,7 +136,7 @@
         "scripts/spot_heal.py": {
           "bytes": 19058,
           "git_blob": "a5aabc7cdbb0f6d868c0c1975418804b69ae66f0",
-          "git_commit": "9d6dbfd9f6a29126dd1720b3c117e9008d50af8a",
+          "git_commit": "b5c36248210307a596d5fd2ef6231f156462980e",
           "repo": "Legis",
           "sha256": "8b43aed59194e2d495c258ec5c571d20862221c0e38ddb0944c09e7fa11f12df",
           "source_path": "skills/legis/scripts/spot_heal.py"
@@ -144,23 +144,23 @@
         "scripts/ts_nodes.mjs": {
           "bytes": 6829,
           "git_blob": "e71b782f2a10b1cff493ac2686941fde7e3f52b9",
-          "git_commit": "9d6dbfd9f6a29126dd1720b3c117e9008d50af8a",
+          "git_commit": "b5c36248210307a596d5fd2ef6231f156462980e",
           "repo": "Legis",
           "sha256": "57619ee3774de65e753fcd929186e1abd7030aa4c7e2c166de54ce0c71c38426",
           "source_path": "skills/legis/scripts/ts_nodes.mjs"
         },
         "scripts/index.json": {
           "bytes": 2322,
-          "git_blob": "ab4e4bd417523ebed09f89549ddb80e0e995a2c0",
-          "git_commit": "9d6dbfd9f6a29126dd1720b3c117e9008d50af8a",
+          "git_blob": "3522f6b32cf9a5c9ce1c1c4de857e61bdda5e01c",
+          "git_commit": "b5c36248210307a596d5fd2ef6231f156462980e",
           "repo": "Legis",
-          "sha256": "ef643cacc2a9f78a62ef9e991f13047b158c62fd521bde42a76a340a3abd0d2e",
+          "sha256": "1db06d153d4df1b15ab9ef71bf1ff73c06fbb6c1c14e42d2a84ba9a6795ab02e",
           "source_path": "skills/legis/scripts/index.json"
         },
         "scripts/README.md": {
           "bytes": 4529,
           "git_blob": "a25c9f0d787613bac516d8189fd06c01352af67c",
-          "git_commit": "9d6dbfd9f6a29126dd1720b3c117e9008d50af8a",
+          "git_commit": "b5c36248210307a596d5fd2ef6231f156462980e",
           "repo": "Legis",
           "sha256": "bb572193dda596e97be2cdf0fcfb0f251bb8d64a75c29384988839d4d14a6e01",
           "source_path": "skills/legis/scripts/README.md"
@@ -168,7 +168,7 @@
         "scripts/report.py": {
           "bytes": 38917,
           "git_blob": "ddedf90dc106cd627e15b68d929321176bdb6d5e",
-          "git_commit": "9d6dbfd9f6a29126dd1720b3c117e9008d50af8a",
+          "git_commit": "b5c36248210307a596d5fd2ef6231f156462980e",
           "repo": "Legis",
           "sha256": "fd641ca6f99b06fec8038356a57c59d1ecf88c2630e5d92950c39c7ba64853e3",
           "source_path": "skills/legis/scripts/report.py"
@@ -176,7 +176,7 @@
         "scripts/contracts_gen.py": {
           "bytes": 6966,
           "git_blob": "50c32cb87b6607f6b7dba0423884931212e89696",
-          "git_commit": "9d6dbfd9f6a29126dd1720b3c117e9008d50af8a",
+          "git_commit": "b5c36248210307a596d5fd2ef6231f156462980e",
           "repo": "Legis",
           "sha256": "fdef6b85fba33c62b4d6c7065337107f9c9c2e8b89715904f127fedf2440a39b",
           "source_path": "skills/legis/scripts/contracts_gen.py"
@@ -184,7 +184,7 @@
         "scripts/walk.py": {
           "bytes": 2753,
           "git_blob": "d3c2c243c5517d2e79835c9564b5204fa1e659f9",
-          "git_commit": "9d6dbfd9f6a29126dd1720b3c117e9008d50af8a",
+          "git_commit": "b5c36248210307a596d5fd2ef6231f156462980e",
           "repo": "Legis",
           "sha256": "5f3b82aa0a9631c4badfd9f03bebdf5f48a396f5e2a7162070fe5180fe2118a2",
           "source_path": "skills/legis/scripts/walk.py"
@@ -192,7 +192,7 @@
         "scripts/audit.py": {
           "bytes": 62582,
           "git_blob": "70bd8bd717ff51f7190ea0c494ffd575582a60b0",
-          "git_commit": "9d6dbfd9f6a29126dd1720b3c117e9008d50af8a",
+          "git_commit": "b5c36248210307a596d5fd2ef6231f156462980e",
           "repo": "Legis",
           "sha256": "b407ca33dbf6652859f01d6e78b1a500b79cf710b1faba02c61af418c5a83558",
           "source_path": "skills/legis/scripts/audit.py"
@@ -200,7 +200,7 @@
         "scripts/backup.py": {
           "bytes": 8124,
           "git_blob": "2de1106e1d5d4eae7476ee2db62520b909c8ee49",
-          "git_commit": "9d6dbfd9f6a29126dd1720b3c117e9008d50af8a",
+          "git_commit": "b5c36248210307a596d5fd2ef6231f156462980e",
           "repo": "Legis",
           "sha256": "735cc0a478a5e21958704c584b9b9561c36905852599b7a99adc944387ef9082",
           "source_path": "skills/legis/scripts/backup.py"
@@ -211,7 +211,7 @@
           "sha256": "6560b6258000226fd5d28daf99739785d425c94c821db39853137c66ff0da2b2",
           "bytes": 16528,
           "git_blob": "d2ee9323a77b5c7cb96c76865dab27045d006486",
-          "git_commit": "9d6dbfd9f6a29126dd1720b3c117e9008d50af8a"
+          "git_commit": "b5c36248210307a596d5fd2ef6231f156462980e"
         },
         "scripts/relock.py": {
           "repo": "Legis",
@@ -219,7 +219,7 @@
           "sha256": "8813622d98ee3834e1c8ab27aa24e8ba3edc8cc954dd32488edf545fb5aa6bc9",
           "bytes": 7676,
           "git_blob": "76282097fe30e79fcbc75bc90b84a6c2fb9cfd92",
-          "git_commit": "9d6dbfd9f6a29126dd1720b3c117e9008d50af8a"
+          "git_commit": "b5c36248210307a596d5fd2ef6231f156462980e"
         },
         "scripts/tombstone.py": {
           "repo": "Legis",
@@ -227,12 +227,12 @@
           "sha256": "5a9965c2bdabc95807cb6e1c4554a199d20719f93848828585c627a19d7c0137",
           "bytes": 30780,
           "git_blob": "771c1c260ee82807eab245a6ee57ba6dffb44669",
-          "git_commit": "9d6dbfd9f6a29126dd1720b3c117e9008d50af8a"
+          "git_commit": "b5c36248210307a596d5fd2ef6231f156462980e"
         },
         "scripts/born.py": {
           "bytes": 36684,
           "git_blob": "03c96aaef40eb0161e0c8626e841bd3ed36b9e38",
-          "git_commit": "9d6dbfd9f6a29126dd1720b3c117e9008d50af8a",
+          "git_commit": "b5c36248210307a596d5fd2ef6231f156462980e",
           "repo": "Legis",
           "sha256": "0a3e77064a617ac86566e943793a4f812fa8f11e41fa5cce90b7eceaf959e1ee",
           "source_path": "skills/legis/scripts/born.py"
@@ -243,15 +243,15 @@
           "sha256": "cfb63bd9fdba4a33c64096493d0955ee5dd2374d82843a047c029c1e33fe8ef9",
           "bytes": 7600,
           "git_blob": "050c1c6bfb93063674e88b1ac05b9b9928145500",
-          "git_commit": "9d6dbfd9f6a29126dd1720b3c117e9008d50af8a"
+          "git_commit": "b5c36248210307a596d5fd2ef6231f156462980e"
         },
         "scripts/flow.py": {
           "repo": "Legis",
           "source_path": "skills/legis/scripts/flow.py",
-          "sha256": "aa60436d7e58af4accc034303a492a5b05a3f40e3c114d70d7af502db69ee2bb",
-          "bytes": 32701,
-          "git_blob": "beabf4c2eb1b9b32344b5ff5da351c5203c46ca6",
-          "git_commit": "9d6dbfd9f6a29126dd1720b3c117e9008d50af8a"
+          "sha256": "2e19ec46f4ba085acd69a6b99cb4811394f1bb328c8cec09a9dc6e7804b9b4ca",
+          "bytes": 33027,
+          "git_blob": "32da4d655c2261c99b93d23727b6862e09e50a22",
+          "git_commit": "b5c36248210307a596d5fd2ef6231f156462980e"
         },
         "scripts/flow_py.py": {
           "repo": "Legis",
@@ -259,7 +259,7 @@
           "sha256": "503f232ed5043c9836ad441684fc0ed750627c7c546aefbd5a38f963c3889eec",
           "bytes": 925,
           "git_blob": "2aa71af6a699acc88eaac1280f2b8540c7132591",
-          "git_commit": "9d6dbfd9f6a29126dd1720b3c117e9008d50af8a"
+          "git_commit": "b5c36248210307a596d5fd2ef6231f156462980e"
         },
         "scripts/flow_ts.mjs": {
           "repo": "Legis",
@@ -267,7 +267,7 @@
           "sha256": "3f638193adfb5266eafa7ef4df3b21d4289954552fd27f015960d2df311dfe41",
           "bytes": 758,
           "git_blob": "2676db0cf6f6d1c0c9ac29fbc504b20a2c2f64d1",
-          "git_commit": "9d6dbfd9f6a29126dd1720b3c117e9008d50af8a"
+          "git_commit": "b5c36248210307a596d5fd2ef6231f156462980e"
         }
       },
       "repo": "https://github.com/andyfunke/Legis"
