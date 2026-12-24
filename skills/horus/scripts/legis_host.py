@@ -61,6 +61,9 @@ WRITERS = ('megistus.testgen', 'megistus.root_integration_testgen',
            'megistus.lower_code')
 # These name what they changed, which may be nothing.
 EDITORS = ('horus.wire', 'megistus.gate_repair', 'horus.flash')
+# Positions that hand back product code: canaries are laid in every file they name.
+CANARIED = ('megistus.lower_code', 'megistus.code', 'horus.wire', 'megistus.gate_repair',
+            'horus.flash')
 JUDGE_FROM = ('Judge once, from the report and the hash keys. Open a test or a file only for a row '
               'the report leaves in doubt. Do not reread every test.')
 FAULTS = ('fault', 'branch', 'caller', 'child', 'counterexample', 'repair', 'finding')
@@ -255,6 +258,8 @@ class Run:
         self.standing_rules = self.load_standing_rules(standing_rules)
         # Keyed spec and doctrine pieces. A worker is handed its own pieces and no whole file.
         self.slicer = module(root/'legis/scripts/slices.py')
+        flow = root/'legis/scripts/flow.py'
+        self.flow = module(flow) if flow.is_file() else None
         self.packets = {}
         if slices:
             for name in self.manifest['cards'] + ['ROOT']:
@@ -377,6 +382,8 @@ class Run:
         if frame.get('operator') == 'megistus.gate_repair':
             steps.append(frame['address'].removesuffix('/repair'))
         slices = (frame.get('slice') or {}).get('keys') or []
+        if not judged and frame['operator'] in CANARIED:
+            self.lay_canaries(frame, result, step)        # before the bytes are hashed
         with self.lock:
             node = dict(op=frame['operator'], step=step, to=frame.get('recipient'),
                         scope=frame.get('scope'), status=status, **{'from': self.parents(
@@ -422,6 +429,34 @@ class Run:
             self.record_step(frame, result, status='failed', judged=frame.get('judged_files'))
         except Exception as error:
             self.note(f"not recorded: {frame['address']}: {type(error).__name__}: {error}")
+
+    def lay_canaries(self, frame, result, step):
+        """A canary node on the AST for each marker. Flow is data, so this never holds a run."""
+        files = result.get('files')
+        if not self.flow or not isinstance(files, (list, dict)):
+            return
+        for path in files:
+            try:
+                if not (isinstance(path, str) and os.path.isabs(path) and os.path.isfile(path)
+                        and self.flow['product'](path)):
+                    continue
+                placements, gaps = self.flow['relay'](path)
+                with self.lock:
+                    for place in placements:
+                        name = 'canary/' + place['key']
+                        old = self.state['ast'].get(name)
+                        if old and json.loads(self.nodes.get(old))['block'] == place['block']:
+                            continue
+                        self.state['ast'][name] = self.node_put(dict(
+                            op='horus.canary', step=name, to=None, scope=frame.get('scope'),
+                            status='settled', ms=time.time_ns() // 1_000_000, path=path,
+                            function=place['function'], kind=place['kind'], block=place['block'],
+                            **{'from': [dict(step=step, node=None)], 'in': [], 'out': []}))
+                for gap in gaps:
+                    if gap['why'] != 'limit':
+                        self.note(f"canary gap in {path}:{gap['line']}: {gap['why']}")
+            except Exception as error:
+                self.note(f'no canaries in {path}: {error}')
 
     def record_report(self, frame, body):
         """Heals and test corrections the report made, one node each, then the files it ran."""
@@ -996,6 +1031,8 @@ class Run:
             frame['mechanical'] = True
         if central and (self.directory/'audits').is_dir():
             frame['rulings'] = str(self.directory/'audits')     # report.py --rulings
+        if central:
+            frame['canary_box'] = str(self.directory/'canary-box')     # report.py --canary-box
         if node['operator'] in WRITERS + EDITORS:
             frame['report_files'] = FILES
         if script:
