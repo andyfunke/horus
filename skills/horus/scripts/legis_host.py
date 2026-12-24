@@ -129,6 +129,22 @@ def _load_archimedes():
 
 
 ARCHIMEDES = _load_archimedes()
+
+# Byte-identical release adapter from andyfunke/false-battery.
+BATTERY_VERSION = 'da313262488e5e705250fbc92c863cec6ae1c8e3'
+
+
+def _load_battery():
+    path = ROOT/'scripts'/'false_battery.py'
+    raw = path.read_bytes()
+    require(hashlib.sha256(raw).hexdigest() == 'eb7f01dd13c8ca3b73f890e83311ba786084a9254086ccfb844add86262805dd',
+            'changed false-battery adapter')
+    scope = {'__name__':'horus_false_battery'}
+    exec(compile(raw, str(path), 'exec'), scope)
+    return SimpleNamespace(**scope)
+
+
+FALSE_BATTERY = _load_battery()
 TEST_WRITERS = ('megistus.testgen', 'megistus.root_integration_testgen')
 
 
@@ -927,6 +943,61 @@ class Run:
             o['first'] is not None and o['end'] is None and now - (o['last'] if o['tool'] is None else o['tool'])
             <= cls.window(o['tool'] is not None, stall, o['deadline'], default) for o in ahead)
 
+    def release_subject(self, request):
+        """Bind the actual release occurrence and replay every current TestGen join."""
+        require(self.born_on() and not self.open_findings(), 'unqualified release')
+        names = list(self.manifest['cards']) + ['ROOT']
+        require(set(self.state['frozen']) == set(names), 'missing frozen TestGen scope')
+        proofs = {}
+        for name in names:
+            scope = 'ROOT' if name == 'ROOT' else 'card:' + name
+            self.born_gate(scope)
+            mark = self.state['born'][scope]
+            proof = self.read(mark['archimedes'])
+            FALSE_BATTERY.check_scope(scope, proof, mark['ticket'], mark['revision'])
+            proofs[scope] = mark['archimedes']
+        if self.code_first:
+            require(self.state.get('report'), 'missing central TestGen report')
+            self.read(self.state['report'])
+        else:
+            require('ROOT' in self.state['suites'], 'missing root suite')
+        for ref in self.state['suites'].values():
+            self.read(ref)
+        owned = self.judged_files({'gate':'root'})
+        require(owned and all(sha == self.state['owned'][path]['sha'] for path, sha in owned.items()),
+                'changed release files')
+        for ref in request['inputs'].values():
+            self.read(ref)
+        subject = dict(ticket=request['ticket'], revision=request['revision'],
+                       operator=request['operator'], address=request['address'],
+                       identity=self.execution['identity'], manifest=self.manifest,
+                       inputs=request['inputs'], proofs=proofs, files=owned,
+                       frozen=self.state['frozen'], report=self.state.get('report'),
+                       suites=self.state['suites'], accepted=self.state['accepted'])
+        return self.put('release-subject', subject)
+
+    def qualify_release(self, request):
+        ticket = request['ticket']
+        with self.lock:
+            row = self.state.setdefault('false_battery', {})[ticket] = dict(verdict='HOLD')
+            self.save()
+        try:
+            subject = self.release_subject(request)
+            report = FALSE_BATTERY.run()
+            require(report['verdict'] == 'PASS', 'battery did not pass')
+            ref = self.put('false-battery', dict(subject=subject, report=report,
+                                                 adapter=BATTERY_VERSION))
+            require(subject == self.release_subject(request), 'candidate changed during battery')
+        except Exception as exc:
+            with self.lock:
+                row['reason'] = str(exc)[:500]
+                self.save()
+            raise Hold('false-battery: ' + row['reason']) from exc
+        with self.lock:
+            row.update(verdict='PASS', subject=subject, reference=ref, run=report['run'])
+            self.save()
+        request['false_battery'] = copy.deepcopy(row)
+
     def dispatch(self, actor, op, request):
         """Run the worker where it can be abandoned. A late reply is ignored.
 
@@ -938,6 +1009,8 @@ class Run:
         the limit in force (seconds) and, once that passes with nothing heard, when it went
         silent. Nothing is recorded as heard unless the host reported it.
         """
+        if op in ('horus.deliver', 'horus.partial') and request['phase'] == 'execute':
+            self.qualify_release(request)
         limit = self.settings['stall_seconds']
         deadline = self.binding.get(op, {}).get('deadline')
         default = self.settings['silent_seconds']
@@ -2716,7 +2789,11 @@ class Run:
         self.state['partial'] = dict(residuals=residuals,
                                      accepted=sorted(self.state['accepted']), shipped=None)
         self.save()
-        if package['accepted']:
+        # A withheld release cannot fall through to a second shipping channel.
+        if any(r['verdict'] != 'PASS' for r in self.state.get('false_battery', {}).values()):
+            self.state['partial']['refused'] = 'false-battery withheld release'
+            self.save()
+        elif package['accepted']:
             node = dict(address='Delivery/ROOT/partial', operator='horus.partial', job='Delivery',
                         scope='ROOT', requires=[], **self.book['operators']['horus.partial'])
             key = self.local.lane = 'Delivery/partial'
