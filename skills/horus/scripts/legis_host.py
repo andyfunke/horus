@@ -430,6 +430,8 @@ class Run:
         require('healing' not in manifest, 'Healing needs a suspended parent')
         self.reductions = self.manifest.pop('testgen_reduction', {})
         self.execution = self.compile(self.manifest)
+        # Never inherit accepted delivery positions from a pre-gate session.
+        self.execution['identity']['false_battery'] = BATTERY_VERSION
         scopes = {'ROOT'} | {'card:' + name for name in manifest['cards']}
         require(isinstance(self.reductions, dict) and self.reductions.keys() <= scopes,
                 'unknown TestGen reduction scope')
@@ -973,6 +975,7 @@ class Run:
                        operator=request['operator'], address=request['address'],
                        identity=self.execution['identity'], manifest=self.manifest,
                        inputs=request['inputs'], proofs=proofs, files=owned,
+                       host_snapshot=self.judged(dict(request, gate='root', scope='ROOT')),
                        frozen=self.state['frozen'], report=self.state.get('report'),
                        suites=self.state['suites'], accepted=self.state['accepted'])
         return self.put('release-subject', subject)
