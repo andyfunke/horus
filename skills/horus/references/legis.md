@@ -102,3 +102,26 @@ This contract applies to both code-first and judged runs. Hecate still enumerate
 ### Bidirectional checks
 
 From the promise, remove a leaf or swap an equal title and demand a rejection. From the observed mark, recover the exact occurrence and report. Vary unrelated file locations lawfully. Check both feature and integration writers, including the second root Born pass. Revoke the proof if the source tree, witness, script, mark or test changes. Passing all retained leaves leaves every cut outside the coverage claim.
+
+### Finite oracle reduction before writing
+
+For a repeatable finite commission, supply a trusted `manifest.testgen_reduction` object keyed by `ROOT` or `card:NAME`. Obtain the source and case keys from the frozen inventory of the same authority. The host supplies the independently derived oracle before the run. No oracle table goes to Hecate. A scope without a contract keeps the full ordinary inventory. The following abbreviated shape assumes one retained leaf.
+
+```json
+{
+  "ROOT": {
+    "authority": "same-as-manifest-authority",
+    "source": "sha256-of-capped-case-tree",
+    "rows": [
+      {"case":"leaf-id","input":"00","signature":"denied","expected":false},
+      {"case":"leaf-id","input":"01","signature":"denied","expected":false}
+    ]
+  }
+}
+```
+
+Hecate enumerates once. After capping, Archimedes checks each declared input exactly once per leaf, groups only inside that occurrence and rejects a proposed signature if any typed expected answer differs. It reconstructs the entire declared table from the representatives and member IDs before releasing the plan. The host stores its digest at `case_lists[scope].plan`. A changed contract invalidates session identity. A changed tree requires a new contract.
+
+Both TestGen writers consume `frame.archimedes.reduction.classes`. Construct each oracle once per class. Exercise every member and retain all separate histories, controls, witnesses and writer obligations. Put the plan's `sha256` in each witness entry's `plan` and the covered IDs in its `inputs` array. The Born feature file keeps the original case roster. Each required writer must cover every input in every leaf before Panoptic can admit the proof. For large domains respect the ordinary frame budget. Repartition or run without compression if the frame is too large.
+
+Triple Hecate reduction applies to the oracle representation. R1 preserves every independently falsifiable duty. R2 shares identical expected answers under the same signature. R3 is unnecessary for this bounded cost objective. Strict improvement means fewer stored oracle classes than input rows. Equal counts describe an identity plan. The count excludes membership data, oracle derivation, validation and runtime work. The host checks witness declarations and Born marks. Independently trace calls to prove actual input coverage. The finite table cannot license skipping a raw input or transferring a verdict across histories.

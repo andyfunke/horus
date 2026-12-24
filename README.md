@@ -29,3 +29,5 @@ A settled Lovelace review runs the pinned Parallax spell. Bind
 The session stores the inputs and trace by reference. Ada receives the verdict,
 trajectory and reference. Missing evidence withholds reinforcement without
 changing execution authority. Panoptic continues to check Horus receipts.
+
+For a pinned finite oracle, [reduce repeated expectations before writing tests](skills/horus/references/legis.md#finite-oracle-reduction-before-writing). The original occurrence roster and concrete checks survive the reduction.

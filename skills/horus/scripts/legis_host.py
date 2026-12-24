@@ -156,6 +156,67 @@ def test_inventory(scope, reference, found):
                 cases={case: next(iter(items))[1] for case, items in duties.items()})
 
 
+def canonical(value):
+    return json.dumps(value, sort_keys=True, allow_nan=False, separators=(',', ':'))
+
+
+def reduction_plan(inventory, contract, authority):
+    """Reduce oracle construction only. Never transfer a test verdict to a sibling."""
+    require(isinstance(contract, dict) and contract.get('authority') == authority
+            and contract.get('source') == inventory['source'], 'stale Archimedes contract')
+    rows = contract.get('rows')
+    require(isinstance(rows, list) and rows, 'empty Archimedes domain')
+    by_id = {}
+    for row in rows:
+        require(isinstance(row, dict) and set(row) == {'case', 'input', 'signature', 'expected'}
+                and all(isinstance(row[k], str) and row[k] for k in ('case', 'input', 'signature'))
+                and row['case'] in inventory['cases'], 'invalid Archimedes input')
+        key = (row['case'], row['input'])
+        require(key not in by_id, 'duplicate Archimedes input')
+        by_id[key] = row
+    require({key[0] for key in by_id} == set(inventory['cases']),
+            'Archimedes contract omits a retained case')
+    keys = sorted(by_id)
+    obligations = {k: (k[0],) for k in keys}
+    try:
+        reps = ARCHIMEDES.reduce_cases(
+            keys, lambda k: (k[0], by_id[k]['signature']), obligations,
+            {'oracle': lambda k: canonical(by_id[k]['expected'])})
+    except ARCHIMEDES.BlindPair as error:
+        raise Hold('Archimedes refused unsafe reduction: ' + str(error)) from error
+    classes = {}
+    for key, rep in reps.items():
+        row = by_id[rep]
+        group = classes.setdefault(rep, dict(case=rep[0], representative=rep[1],
+                                             signature=row['signature'],
+                                             expected=row['expected'], inputs=[]))
+        group['inputs'].append(key[1])
+    # Reverse the consolidation and compare every typed answer to the frozen input.
+    restored = {(g['case'], x): (g['signature'], canonical(g['expected']))
+                for g in classes.values() for x in g['inputs']}
+    require(restored == {k: (r['signature'], canonical(r['expected'])) for k, r in by_id.items()},
+            'Archimedes reconstruction failed')
+    return dict(scope=inventory['scope'], source=inventory['source'], authority=authority,
+                before=len(keys), after=len(classes), classes=list(classes.values()))
+
+
+def verify_reduction(inventory, entries, writers, integration):
+    """Test witnesses must name the actual plan and cover every input per writer."""
+    plan = inventory['reduction']
+    expected = {}
+    for group in plan['classes']:
+        expected.setdefault(group['case'], set()).update(group['inputs'])
+    covered = {}
+    for name, entry in entries.items():
+        case, inputs = entry['case'], entry.get('inputs')
+        require(entry.get('plan') == plan['sha256'] and isinstance(inputs, list) and inputs
+                and all(isinstance(x, str) and x in expected[case] for x in inputs)
+                and len(set(inputs)) == len(inputs), 'wrong Archimedes plan or input witness')
+        covered.setdefault(writers[name], {}).setdefault(case, set()).update(inputs)
+    require(all(covered.get(role) == expected for role in TEST_WRITERS[:2 if integration else 1]),
+            'incomplete Archimedes input coverage')
+
+
 def check_coverage(inventory, report, entries, known, ticket, revision, digest, integration):
     """Observe the local join of validated Born marks and the frozen inventory."""
     cases = inventory['cases']
@@ -168,6 +229,8 @@ def check_coverage(inventory, report, entries, known, ticket, revision, digest, 
     require(all(m['verdict'] in ('BORN_RED', 'BORN_GREEN') for m in marks),
             'Archimedes: unqualified mark')
     require(names, 'Archimedes: empty test inventory')
+    if 'reduction' in inventory:
+        verify_reduction(inventory, entries, known, integration)
     # Reconstruct each obligation from an actual test occurrence and its qualified mark.
     decoded = ARCHIMEDES.decoder(marks, lambda m: (m['test'], m['test_sha']),
                                  lambda m: entries[m['test']]['case'])
@@ -349,7 +412,17 @@ class Run:
         self.guards = self.book['guards']
         self.manifest = copy.deepcopy(manifest)
         require('healing' not in manifest, 'Healing needs a suspended parent')
+        self.reductions = self.manifest.pop('testgen_reduction', {})
         self.execution = self.compile(self.manifest)
+        scopes = {'ROOT'} | {'card:' + name for name in manifest['cards']}
+        require(isinstance(self.reductions, dict) and self.reductions.keys() <= scopes,
+                'unknown TestGen reduction scope')
+        if self.reductions:
+            try:
+                digest = hashlib.sha256(canonical(self.reductions).encode()).hexdigest()
+            except (ValueError, TypeError) as error:
+                raise Hold('non-JSON TestGen reduction contract') from error
+            self.execution['identity']['testgen_reduction'] = digest
         self.act = act
         # One read-only worker for Ariadne: auditor(packet) -> reply. Binding it has Horus call
         # her on a stall; a ruling handed to audit_ruling applies either way.
@@ -1164,16 +1237,34 @@ class Run:
         found = bounded(json.loads(row['bytes']), self.settings['case_limit'],
                         self.settings['case_bytes'])
         reference = self.put(node['address'] + '/cases', found)
+        scope = node['scope']
+        saved = dict(reference, leaves=found['leaves'], truncated=found['truncated'])
+        if scope in self.reductions:
+            inventory = test_inventory(scope, reference, found)
+            plan = reduction_plan(inventory, self.reductions[scope], self.manifest['authority'])
+            plan['contract'] = self.execution['identity']['testgen_reduction']
+            saved['plan'] = self.put(node['address'] + '/reduction', plan)
         with self.lock:
-            self.state['case_lists'][node['scope']] = dict(
-                reference, leaves=found['leaves'], truncated=found['truncated'])
+            self.state['case_lists'][scope] = saved
         return reference
 
     def inventory(self, scope):
         with self.lock:
             ref = self.state['case_lists'].get(scope)
         require(ref, 'missing Hecate inventory for ' + scope)
-        return test_inventory(scope, ref, self.read(ref))
+        inventory = test_inventory(scope, ref, self.read(ref))
+        if scope in self.reductions:
+            require(ref.get('plan'), 'missing Archimedes plan')
+            try:
+                plan = self.read(ref['plan'])
+            except OSError as error:
+                raise Hold('unreadable Archimedes plan') from error
+            require(plan['source'] == inventory['source'] and plan['scope'] == scope
+                    and plan['authority'] == self.manifest['authority']
+                    and plan['contract'] == self.execution['identity']['testgen_reduction'],
+                    'stale Archimedes plan')
+            inventory['reduction'] = dict(plan, sha256=ref['plan']['sha256'])
+        return inventory
 
     def perform(self, node, run, revision, context, inputs):
         key = run + '/' + node['address']
@@ -1226,6 +1317,11 @@ class Run:
             frame['archimedes'] = dict(inventory, instruction=(
                 'Each case maps to [scope, path, JSON spec, title]. Write a discriminating test '
                 'for each ID. Put its ID in the case field of each test witness. Preserve cuts.'))
+            if 'reduction' in inventory:
+                frame['archimedes']['instruction'] += (
+                    ' Use reduction.classes to share expected values. Execute every concrete '
+                    'input, including nonrepresentatives. In each witness set plan to '
+                    'reduction.sha256 and inputs to the input IDs actually checked by the test.')
         if node['operator'] == BORN:
             tests, witness = self.born_files(node['scope'])
             frame['integration'] = any(n['address'] in node['requires']
