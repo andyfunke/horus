@@ -356,6 +356,8 @@ class Run:
         latest = {}
         for key, ref in self.state['ast'].items():
             step, _, attempt = key.rpartition('#')
+            if not attempt.isdigit():     # a heal or correction inside a report: '…#2/edit-0'
+                continue
             if step and (step not in latest or int(attempt) > latest[step][0]):
                 latest[step] = (int(attempt), key, ref)
         latest = {step: found[1:] for step, found in latest.items()}

@@ -67,6 +67,16 @@ class CanaryLay(Stub):
         self.assertEqual((self.workspace/'product/src/cart.py').read_text(), CODE)
         self.assertIn('broken on purpose', json.dumps(host.state['notes']))
 
+    def test_a_step_can_follow_a_report_that_healed(self):
+        host = self.start()
+        self.assertEqual(self.attempt(), '')
+        path = self.workspace/'product/src/cart.py'
+        before = host.file_sha(path)
+        frame = dict(run='e1', address='Examination/ROOT/horus.run_suite', attempt=2)
+        host.record_report(frame, dict(edits=[dict(file=str(path), before=before, after=before,
+                                                  op='horus.flash', by='spot heal')]))
+        self.assertTrue(host.parents('e1', ['Examination/ROOT/horus.run_suite']))
+
     def test_the_central_report_is_told_where_the_box_is(self):
         frames = []
 
