@@ -12,3 +12,7 @@ Horus is the host-independent agent who executes the Genesis control plane and s
 Give the agent an authorized specification and actual host tools. Horus coordinates concurrent epochs, Testgen before Featuregen, Git and Supergit evidence, Canary observation, Reaper diagnosis, Flash Healing, Wright Brothers deferral and root qualification. Cloud and local agents apply the same operating instructions.
 
 The optional [portable ledger utility](utilities/chiron-ledgers/SKILL.md) demonstrates deterministic local storage. Its availability does not determine whether Horus can act.
+
+## Panoptic
+
+The [Panoptic Tunnel](skills/horus/references/panoptic.md) checks receipt bindings and provides an incremental predicate callback plus causal return checks for instrumented operators. Run `python -m unittest -v test_panoptic_host` from this checkout.

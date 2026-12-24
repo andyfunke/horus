@@ -84,3 +84,7 @@ Run(patrons_dir, manifest, session_dir, act, record=..., tools=..., binding=...,
 **Reaper.** Outside a repair, reaper.inquire replies findings [{id, owner}], or an empty list with no_material_defect true.
 
 **Standing rules.** A host may give `Run` rule files as `standing_rules` (files with path and sha256, default, operators). Each step's frame then names a file in `standing_rules` holding that operator's rules, and `standing_rules_keys`; the keys are inputs of the step's node. This is separate from `doctrine`, the Patron's own procedure slices.
+
+## Panoptic observation
+
+Apply the [Panoptic binding](panoptic.md) at the existing execute position when commissioned. Freeze the duty plan before dispatch. Keep the observer outside worker control. A required missing binding holds that position. Retain independent examiner and recipient checks. Observation adds no scheduling position or waiver of the existing job barriers.

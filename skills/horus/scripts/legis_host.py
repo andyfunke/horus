@@ -101,6 +101,48 @@ def require(test, reason):
         raise Hold(reason)
 
 
+# Byte-identical to andyfunke/panoptic at a5c8c6b0010a323214e2e167421182873df41fd6.
+def _load_panoptic():
+    path = ROOT / 'scripts' / 'panoptic.py'
+    source = path.read_bytes()
+    require(hashlib.sha256(source).hexdigest() ==
+            '5c3df9ede332a80e5b1d3d8ef4f952371cea18765aca0544be4b6660767f47a2',
+            'Panoptic source differs from the host pin')
+    scope = {'__name__': 'horus_panoptic'}
+    exec(compile(source, str(path), 'exec'), scope)
+    return SimpleNamespace(**scope)
+
+
+PANOPTIC = _load_panoptic()
+
+
+class _Tunnel:
+    """One execute ticket. Worker deltas are advisory. The host owns observation."""
+    def __init__(self, policy, frame):
+        ticket, revision = frame['ticket'], frame['revision']
+        try:
+            rules, initial, plan, self.read = policy(ticket, revision)
+            self.circuit = PANOPTIC.Circuit(rules, initial)
+            self.epoch = PANOPTIC.Epoch(ticket, revision, plan)
+            require(callable(self.read), 'missing Panoptic observer')
+        except (ValueError, TypeError, KeyError, AttributeError) as error:
+            raise Hold('invalid Panoptic binding') from error
+
+    def check(self):
+        try:
+            for event in self.read():
+                if event == 'seal':
+                    self.epoch.seal()
+                elif event == 'invalidate':
+                    self.epoch.invalidate()
+                else:
+                    self.epoch.observe(**event)
+        except (TypeError, KeyError, ValueError) as error:
+            raise Hold('conflicting Panoptic evidence') from error
+        report = self.epoch.report()
+        require(report['ascend'], 'Panoptic hold: ' + repr(report['facts']))
+
+
 def timeless(value):
     """Drop ticket ids and times so a retried effect compares by substance."""
     if isinstance(value, dict):
@@ -975,6 +1017,11 @@ class Run:
         require(size <= self.settings['frame_limit_bytes'],
                 f'oversize handoff: {op} {phase} frame is {size} bytes')
         self.permit(actor, op)
+        tunnel = None
+        binding = self.binding.get(op, {})
+        if phase == 'execute' and 'panoptic' in binding:
+            tunnel = _Tunnel(binding['panoptic'], frame)
+            request['panoptic_delta'] = tunnel.circuit.update
         with self.lock:
             row = self.reserve(actor, op, frame, phase)
             # Which keys this call held, so a record can be traced to exact bytes.
@@ -992,6 +1039,8 @@ class Run:
         require(isinstance(reply, dict) and reply.get('ticket') == frame['ticket']
                 and reply.get('evidence') and reply.get('consumed') is True,
                 f'{op}: missing evidence, unconsumed or wrong ticket')
+        if tunnel is not None:
+            tunnel.check()
         return copy.deepcopy(reply)
 
     def cases(self, node, result):
@@ -1195,9 +1244,12 @@ class Run:
                 and hashlib.sha256(row['bytes']).hexdigest() == row.get('sha256'),
                 f'unresolved {kind} record')
         body = json.loads(row['bytes'])
-        require(body.get('kind') == kind and body.get('ticket') == frame['ticket']
-                and body.get('revision') == frame['revision'] and body.get('gate') == gate
-                and body.get('verdict') == 'PASS' and body.get('actor'),
+        require(isinstance(body, dict), f'invalid {kind} record')
+        facts = dict(kind=body.get('kind') == kind, ticket=body.get('ticket') == frame['ticket'],
+                     revision=body.get('revision') == frame['revision'], gate=body.get('gate') == gate,
+                     passed=body.get('verdict') == 'PASS', actor=bool(body.get('actor')))
+        circuit = PANOPTIC.Circuit({'bound': PANOPTIC.conjunction(facts)}, facts)
+        require(circuit.update({})[0]['bound'],
                 f'{kind} record does not back this {gate or "claim"}')
         return body
 
