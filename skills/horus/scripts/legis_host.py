@@ -1268,11 +1268,13 @@ class Run:
     def record_ada(self, frame, decision, advice, row):
         try:
             receipt = self.ada_receipt(frame, decision, advice)
+            receipt['phase'] = row['phase']
             ref = self.put('ada.receipt', receipt)
         except (TypeError, ValueError, OSError) as exc:
             raise Hold('cannot bind Ada receipt') from exc
         with self.lock:
-            row['parallax'] = copy.deepcopy(advice)
+            if advice is not None:
+                row['parallax'] = copy.deepcopy(advice)
             row['ada_receipt'] = ref
             self.save()
 
@@ -1327,8 +1329,8 @@ class Run:
             with self.lock:
                 row['execution'] = self.put('parallax.execution', tunnel.journal)
                 self.save()
-        if ada_review:
-            self.record_ada(frame, reply, row['parallax'], row)
+        if (actor, op) == ('lovelace', 'ada.checkpoint'):
+            self.record_ada(frame, reply, row['parallax'] if ada_review else None, row)
         return copy.deepcopy(reply)
 
     def cases(self, node, result):
@@ -1534,11 +1536,11 @@ class Run:
                           evidence='rule: guards passed')
         else:
             review = self.invoke('lovelace','ada.checkpoint',frame,'review')
-        if review.get('by_rule'):
-            with self.lock:
-                row = next(r for r in reversed(self.state['ledger'])
-                           if r['ticket'] == ticket and r['phase'] == 'execute')
-            self.record_ada(frame, review, self.review_parallax(frame), row)
+            return frame, result, review
+        with self.lock:
+            row = next(r for r in reversed(self.state['ledger'])
+                       if r['ticket'] == ticket and r['phase'] == 'execute')
+        self.record_ada(frame, review, self.review_parallax(frame), row)
         return frame, result, review
 
     def judged(self, frame):

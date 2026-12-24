@@ -105,3 +105,46 @@ class Integration(unittest.TestCase):
                 with self.assertRaises(Hold):
                     receipt("ref", self.frame, kind, gate)
                 record[key] = old
+
+    def test_ada_joins_live_wiring_and_runner_receipts(self):
+        from tempfile import TemporaryDirectory
+        run = self.run_host
+        run.parallax = host['PARALLAX'].runner_review
+        run.ada_receipt = host['PARALLAX'].decision_receipt
+        run.put, run.read = Run.put.__get__(run), Run.read.__get__(run)
+        run.state['ledger'] = []
+
+        def reserve(actor, op, frame, phase):
+            row = dict(ticket=frame['ticket'], phase=phase, operator=op)
+            run.state['ledger'].append(row)
+            return row
+
+        run.reserve = reserve
+        self.evidence()
+        policy = run.binding['emit']['panoptic']
+        for op in ('horus.wire', 'horus.run_suite'):
+            with self.subTest(op=op), TemporaryDirectory() as directory:
+                run.store = Path(directory)
+                run.state['ledger'].clear()
+                frame = dict(self.frame, operator=op)
+                spec = dict(children=[], recipient='reader', selected='A',
+                            alternatives=['A','B'], bounds={'A':[70,70],'B':[60,60]},
+                            probability=[900,900],floor=800,tolerance=0,model=True)
+                receipt = dict(node='x',revision='R',recipient='reader',action='A',
+                               children=[],hit=True,join=True,verified=True,
+                               locator='independent-read')
+                data = dict(ticket='T',revision='R',operator=op,root='x',
+                            plan={'x':spec},receipts=[receipt],history=[[True]*3]*2)
+                run.binding = {op:dict(parallax_observer=policy),
+                               'ada.checkpoint':dict(parallax=lambda t,r:data)}
+                run.act = lambda actor, code, req: dict(ticket='T',consumed=True,
+                                                        evidence='saved',decision='accept')
+                frame['result'] = run.invoke('worker',op,frame,'execute')
+                run.invoke('lovelace','ada.checkpoint',frame,'review')
+                row = run.state['ledger'][-1]
+                stored = run.read(row['ada_receipt'])
+                self.assertEqual(stored['occurrence']['operator'],op)
+                self.assertEqual(stored['parallax']['verdict'],'PASS')
+                self.assertEqual(stored['parallax']['trajectory'],'FLOW')
+                receipt['locator'] = 'unrelated'
+                self.assertEqual(run.review_parallax(frame)['verdict'],'HOLD')
