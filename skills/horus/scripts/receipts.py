@@ -55,16 +55,18 @@ class Book:
         self.data = json.loads(Path(path).read_bytes())
         self.contracts = self.data['contracts']
         self.positions = self.data['positions']
-        self.hashing = hashing
         self._keys = {}
-
-    def mint(self, namespace, kind, name):
-        return self.hashing.mint(namespace, kind, hashlib.sha256(name.encode()).hexdigest()[:32])['key']
+        # Section 1 holds the contracts and section 2 the positions, numbered as the file has them.
+        names, top = hashing.Names(), hashing.top('contract')
+        self.place = lambda part, name: names.place(names.place(top, 'section', part), 'piece', name)
+        for part in ('contracts', 'positions'):
+            for name in self.data[part]:
+                self.place(part, name)
 
     def key(self, name):
         if name not in self._keys:
             entry = self.contracts[name]
-            self._keys[name] = self.mint('contract', entry['kind'], name) + '@' + digest(entry)
+            self._keys[name] = self.place('contracts', name) + '@' + digest(entry)
         return self._keys[name]
 
     def position(self, operator, frame, phase):
@@ -103,7 +105,7 @@ class Book:
         must = [dict(name=n, key=self.key(n), text=self.contracts[n]['text'])
                 for n in self.names(operator, frame, phase)
                 if self.contracts.get(n, {}).get('text')]
-        key = self.mint('contract', 'position', operator) + '@' + digest(entry)
+        key = self.place('positions', operator) + '@' + digest(entry)
         return dict(key=key, instruction=entry['instruction'],
                     reply=dict(envelope, **entry.get('reply', {})), must_hold=must)
 
@@ -219,7 +221,7 @@ class Ledger:
                                      spec_line=x.spec_line,
                                      unplaced=None if node else 'no recorded node',
                                      start_ms=x.start, end_ms=record['at_ms'], outcome=outcome)
-            key = self.book.mint('receipts', 'receipt', f'{x.id}/{name}') + '@' + digest(record)
+            key = digest(record)                 # a receipt is an event: its digest names it
             line = canonical(dict(prev=previous, key=key, record=record))
             previous = hashlib.sha256(line).hexdigest()
             lines.append(line + b'\n')

@@ -29,11 +29,9 @@ def utc():
     return datetime.now(timezone.utc).isoformat(timespec="microseconds")
 
 
-def mint(kind, semantic):
-    slug = digest(canonical(semantic))
-    full = digest(f"ecta:v1|chiron|{kind}|{slug}".encode("utf-8"))
-    return {"key": "chiron:" + full[:20], "full_identity": full,
-            "namespace": "chiron", "kind": kind, "slug": slug, "semantic": semantic}
+def event_name(kind, semantic):
+    """An event is not a node of the tree: its digest names it."""
+    return {"key": digest(canonical([kind, semantic])), "kind": kind, "semantic": semantic}
 
 
 def read_json(path):
@@ -73,7 +71,7 @@ class Ledger:
             db.executescript("""
                 CREATE TABLE IF NOT EXISTS session(id INTEGER PRIMARY KEY CHECK(id=1), manifest BLOB NOT NULL);
                 CREATE TABLE IF NOT EXISTS events(seq INTEGER PRIMARY KEY AUTOINCREMENT,
-                    key TEXT UNIQUE NOT NULL, identity TEXT NOT NULL, revision TEXT NOT NULL,
+                    key TEXT UNIQUE NOT NULL, revision TEXT NOT NULL,
                     run_id TEXT NOT NULL, kind TEXT NOT NULL, phase TEXT NOT NULL,
                     observed_at TEXT, recorded_at TEXT NOT NULL, payload BLOB NOT NULL, raw_sha TEXT);
                 CREATE INDEX IF NOT EXISTS event_scope ON events(run_id,kind,phase);
@@ -157,7 +155,7 @@ class Ledger:
             raise ValueError("Event data must be a structured object")
         if measurement is not None and not isinstance(measurement, dict):
             raise ValueError("Measurement metadata must be a structured object")
-        identity = mint("event", [self.session_id, run_id, kind, occurrence, phase])
+        identity = event_name("event", [self.session_id, run_id, kind, occurrence, phase])
         raw_sha = self.capture(raw) if raw is not None else None
         record = {"identity": identity, "run_id": run_id, "kind": kind,
                   "occurrence": occurrence, "phase": phase, "observed_at": observed_at,
@@ -168,18 +166,16 @@ class Ledger:
         revision = digest(payload)
         key = identity["key"]
         with self.transaction() as db:
-            previous = db.execute("SELECT identity,revision FROM events WHERE key=?", (key,)).fetchone()
+            previous = db.execute("SELECT revision FROM events WHERE key=?", (key,)).fetchone()
             if previous:
-                if previous[0] != identity["full_identity"]:
-                    raise ValueError("Supergit key collision")
-                if previous[1] != revision:
+                if previous[0] != revision:
                     db.execute("INSERT OR IGNORE INTO conflicts VALUES(?,?,?,?,?)",
                                (key, revision, payload, raw_sha, utc()))
                     return {"key": key, "revision": revision, "disposition": "conflict"}
                 return {"key": key, "revision": revision, "disposition": "replayed"}
-            db.execute("INSERT INTO events(key,identity,revision,run_id,kind,phase,observed_at,recorded_at,payload,raw_sha) "
-                       "VALUES(?,?,?,?,?,?,?,?,?,?)",
-                       (key, identity["full_identity"], revision, run_id, kind, phase,
+            db.execute("INSERT INTO events(key,revision,run_id,kind,phase,observed_at,recorded_at,payload,raw_sha) "
+                       "VALUES(?,?,?,?,?,?,?,?,?)",
+                       (key, revision, run_id, kind, phase,
                         observed_at, utc(), payload, raw_sha))
             for target, relation in record["links"]:
                 db.execute("INSERT OR IGNORE INTO relations VALUES(?,?,?)", (key, target, relation))
@@ -355,14 +351,14 @@ class Ledger:
     def verify(self):
         with closing(sqlite3.connect(self.path)) as db:
             integrity = db.execute("PRAGMA integrity_check").fetchone()[0]
-            rows = list(db.execute("SELECT key,identity,revision,payload,raw_sha FROM events"))
+            rows = list(db.execute("SELECT key,revision,payload,raw_sha FROM events"))
             conflict_count, = db.execute("SELECT COUNT(*) FROM conflicts").fetchone()
             conflict_rows = list(db.execute("SELECT key,revision,payload,raw_sha FROM conflicts"))
         errors = []
-        for key, identity, revision, payload, raw_sha in rows:
+        for key, revision, payload, raw_sha in rows:
             entry = json.loads(payload)
-            expected = mint("event", entry["identity"]["semantic"])
-            if key != expected["key"] or identity != expected["full_identity"] or digest(payload) != revision:
+            expected = event_name("event", entry["identity"]["semantic"])
+            if key != expected["key"] or digest(payload) != revision:
                 errors.append({"key": key, "reason": "event identity or digest mismatch"})
             if raw_sha:
                 path = self.blobs / (raw_sha + ".bin")

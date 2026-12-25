@@ -137,13 +137,13 @@ def _load_archimedes():
 ARCHIMEDES = _load_archimedes()
 
 # Byte-identical release adapter from andyfunke/false-battery.
-BATTERY_VERSION = '8cc5fd658b846d405cf5f9bccc9fd2023c3d49d2'
+BATTERY_VERSION = '862aa753c2ddb93233f0346ca6dc6fceeb778f8a'
 
 
 def _load_battery():
     path = ROOT/'scripts'/'false_battery.py'
     raw = path.read_bytes()
-    require(hashlib.sha256(raw).hexdigest() == '3663a0ea31156c0fd0796b62b98dfcec11f0dbcea77170022909d8b19d0d5549',
+    require(hashlib.sha256(raw).hexdigest() == 'ea0064d3bb0160bd5e53efcdfbde2d394b80b37872a77111af9a1e4f560a7236',
             'changed false-battery adapter')
     scope = {'__name__':'horus_false_battery'}
     exec(compile(raw, str(path), 'exec'), scope)
@@ -283,7 +283,7 @@ class Run:
     Busy = Busy
 
     def __init__(self, directory, manifest, workspace, act, *, resume=False, reconcile=None,
-                 settings=None, binding=None, record=None, tools=None, slices=None, snapshot=None,
+                 settings=None, binding=None, record=None, tools=None, snapshot=None,
                  auditor=None, standing_rules=None):
         self.entries = installed(directory)
         # Compile the very bytes checked against the Lovelace pin.
@@ -357,12 +357,17 @@ class Run:
         self.slicer = module(root/'legis/scripts/slices.py')
         flow = root/'legis/scripts/flow.py'
         self.flow = module(flow) if flow.is_file() else None
+        # Genesis filled the AST before the run: a node for every piece, epoch and handoff.
+        self.nodes = self.slicer['Store'](self.directory/'ast')
+        self.genesis = self.slicer['genesis'](self.directory/'ast')
         self.packets = {}
-        if slices:
-            for name in self.manifest['cards'] + ['ROOT']:
-                self.packets[name] = self.slicer['packet'](slices, name)
-            self.pieces = self.slicer['load'](slices)['pieces']
-            self.piece = self.slicer['Store'](slices).get
+        if self.genesis:
+            self.namespace = self.nodes.hashing.position(self.genesis)['namespace']
+            for name in ['ROOT', *self.manifest['cards'],
+                         *(f"{e['from']}:{e['to']}" for e in self.manifest['crossings'])]:
+                self.packets[name] = self.slicer['packet'](self.nodes, name, self.genesis)
+        else:
+            self.namespace = 'sg'
         if resume:
             require(self.path.exists() and self.path.stat().st_size, 'no session to resume')
             self.state = load(self.path)
@@ -387,18 +392,16 @@ class Run:
         self.state.setdefault('advisories', [])
         self.state.setdefault('ast', {})
         self.state.setdefault('owned', {})     # path -> who last wrote it, and the bytes it left
-        self.nodes = self.keys['Store'](self.directory/'ast')
-        if 'spec' not in self.state['ast']:
-            source = sorted({r for refs, _ in self.packets.values() for r in refs}) or [
-                self.value_key('manifest', self.manifest)]
+        if self.genesis:
+            self.state['ast']['spec'] = self.genesis
+        elif 'spec' not in self.state['ast']:
             self.state['ast']['spec'] = self.node_put(dict(
                 op='spec', step='spec', to=None, scope=None, status='settled',
-                **{'in': []}, out=source, **{'from': []}))
+                out=[self.value_key('spec', None, 'manifest', self.manifest)],
+                **{'in': [], 'from': []}))
         if resume:
             self.reopen_changed()
-        self.state['slices'] = {name: refs for name, (refs, _) in self.packets.items()}
-        if slices:
-            self.state['slice_store'] = str(Path(slices).resolve())
+        self.state['slices'] = {name: ref for name, (ref, _) in self.packets.items()}
         self.save()
         observer = module(root/'canary/scripts/canary.py')
         self.canonical = observer['canonical']
@@ -430,7 +433,7 @@ class Run:
                         RECEIPTS.occurrence(frame, phase), actor,
                         mode='script' if frame.get('mechanical') else 'worker',
                         key=(frame['ticket'], phase))
-        x.spec_line = (frame.get('slice') or {}).get('keys')
+        x.spec_line = (frame.get('slice') or {}).get('key')
         step = f"{frame.get('run')}/{frame.get('address')}#{frame.get('attempt', 0)}"
         x.node = lambda: self.state.get('ast', {}).get(step)
         return x
@@ -452,22 +455,52 @@ class Run:
     # The AST: one node per step that transforms something, keyed through Supergit and held in
     # Legis's store. History is read by walking these hashes; nothing else repeats them.
 
-    def mint(self, kind, name):
-        if not hasattr(self, 'hashing'):
-            self.hashing = self.keys['supergit']()
-        return self.hashing.mint('sg', kind, hashlib.sha256(name.encode()).hexdigest()[:32])['key']
+    def scope_key(self, scope):
+        """The node a lane works under: an epoch, a handoff, or a gate that belongs to neither."""
+        kind, _, name = (scope or 'ROOT').partition(':')
+        place, top = self.nodes.place, self.nodes.top(self.namespace)
+        if kind == 'edge':
+            return place(top, 'handoff', name)
+        if kind == 'ROOT' or name or kind in self.manifest['cards']:
+            return place(top, 'epoch', name or kind)
+        return place(top, 'gate', kind)
 
-    def value_key(self, name, value):
+    def step_key(self, step, scope):
+        """RUN/JOB/SCOPE/POSITION[/TEST]#ATTEMPT[/EDIT], read into its place under the scope."""
+        if step == 'spec':
+            return self.nodes.top(self.namespace)
+        if step.startswith('canary/'):                # a marker carries its own key
+            return f"{self.namespace}:{step.partition('/')[2]}"
+        body, _, attempt = step.rpartition('#')
+        attempt, _, edit = attempt.partition('/')
+        run, job, _, position, *test = body.split('/', 4)
+        place = self.nodes.place
+        key = place(self.scope_key(scope), 'step', f'{run}/{job}/{position}')
+        if test:
+            key = place(key, 'test', test[0])
+        key = place(key, 'attempt', attempt)
+        return place(key, 'edit', edit) if edit else key
+
+    def value_key(self, step, scope, name, value):
+        """A value under the attempt that returned it; the manifest stands as a piece at the top."""
         raw = json.dumps(value, sort_keys=True, default=str).encode()
-        return self.mint('value', name) + '@' + hashlib.sha256(raw).hexdigest()
+        kind = 'piece' if step == 'spec' else 'value'
+        return self.nodes.place(self.step_key(step, scope), kind, name) + '@' + \
+            hashlib.sha256(raw).hexdigest()
 
-    def file_key(self, path, sha):
-        return self.mint('file', path) + '@' + (sha or '0' * 64)
+    def file_key(self, path, sha, scope):
+        """A file stands under the scope that first wrote it, whoever writes it later."""
+        with self.lock:
+            key = self.state.setdefault('files', {}).get(path)
+            if not key:
+                key = self.state['files'][path] = self.nodes.place(
+                    self.scope_key(scope), 'file', path)
+        return key + '@' + (sha or '0' * 64)
 
     def node_put(self, node):
         try:
-            text = json.dumps(dict(node, sg='node'), sort_keys=True)
-            return self.nodes.put('sg', 'ast', self.mint('step', node['step']).split(':')[1], text)
+            return self.nodes.put(self.step_key(node['step'], node['scope']),
+                                  json.dumps(dict(node, sg='node'), sort_keys=True))
         except (OSError, ValueError, LookupError) as error:
             raise Hold(f"cannot record {node['step']}: {error}") from None
 
@@ -524,7 +557,7 @@ class Run:
                   and not a.startswith('repair/')]
         if frame.get('operator') == 'megistus.gate_repair':
             steps.append(frame['address'].removesuffix('/repair'))
-        slices = (frame.get('slice') or {}).get('keys') or []
+        slices = [frame['slice']['key']] if frame.get('slice') else []
         ledger = getattr(self, 'receipts', None)
         x = ledger and ledger.of(frame.get('exchange') or frame.get('ticket'), 'execute')
         if not judged and frame['operator'] in CANARIED:
@@ -565,16 +598,17 @@ class Run:
             inputs = list(slices) + list(frame.get('standing_rules_keys') or ())
             outputs, paths, tampered = [], {}, []
             if 'value' in result:
-                outputs.append(self.value_key(frame['address'], result['value']))
+                outputs.append(self.value_key(step, frame.get('scope'), 'reply', result['value']))
             held = self.state.get('born', {}).get(frame.get('scope')) or {}
             if frame['operator'] == BORN and held.get('ticket') == frame['ticket']:
-                outputs.append(self.value_key(frame['address'] + '/archimedes', held['archimedes']))
+                outputs.append(self.value_key(step, frame.get('scope'), 'archimedes',
+                                              held['archimedes']))
             if judged:
                 before, after = judged
                 for path in sorted(before):
-                    name = self.file_key(path, before[path])
+                    name = self.file_key(path, before[path], frame.get('scope'))
                     inputs.append(name)
-                    outputs.append(self.file_key(path, after.get(path)))
+                    outputs.append(self.file_key(path, after.get(path), frame.get('scope')))
                     paths[name.split('@')[0]] = path
                     owner = self.state['owned'].get(path, {})
                     if after.get(path) != before[path] or owner.get('sha') != before[path]:
@@ -585,12 +619,12 @@ class Run:
             for path, sha in written.items():
                 old = self.state['owned'].get(path)
                 if old:
-                    inputs.append(self.file_key(path, old['sha']))
+                    inputs.append(self.file_key(path, old['sha'], frame.get('scope')))
                     if not any(p['step'] == old['step'] for p in node['from']) \
                             and old['step'] != step:
                         node['from'].append(dict(step=old['step'], node=self.state['ast'].get(
                             old['step'])))
-                name = self.file_key(path, sha)
+                name = self.file_key(path, sha, frame.get('scope'))
                 outputs.append(name)
                 paths[name.split('@')[0]] = path
             node.update({'in': inputs}, out=outputs, paths=paths)
@@ -619,13 +653,19 @@ class Run:
                 if not (isinstance(path, str) and os.path.isabs(path) and os.path.isfile(path)
                         and self.flow['product'](path)):
                     continue
-                placements, gaps = self.flow['relay'](path)
+                key = self.file_key(path, None, frame.get('scope')).partition('@')[0]
+                home = self.nodes.hashing.position(key)['stem'].partition(':')[2]
+                placements, gaps = self.flow['relay'](path, home)
                 with self.lock:
                     for place in placements:
                         name = 'canary/' + place['key']
                         old = self.state['ast'].get(name)
                         if old and json.loads(self.nodes.get(old))['block'] == place['block']:
                             continue
+                        marker = self.namespace + ':' + place['key']
+                        self.nodes.learn(self.nodes.hashing.position(marker)['parent'],
+                                         place['function'])
+                        self.nodes.learn(marker, place['kind'])
                         self.state['ast'][name] = self.node_put(dict(
                             op='horus.canary', step=name, to=None, scope=frame.get('scope'),
                             status='settled', ms=time.time_ns() // 1_000_000, path=path,
@@ -647,8 +687,8 @@ class Run:
             for number, edit in enumerate(body.get('edits') or []):
                 path, old = edit['file'], self.state['owned'].get(edit['file'])
                 name = f'{step}/edit-{number}'
-                before = self.file_key(path, edit['before'])
-                after = self.file_key(path, edit['after'])
+                before = self.file_key(path, edit['before'], edit.get('feature'))
+                after = self.file_key(path, edit['after'], edit.get('feature'))
                 parent = [dict(step=old['step'], node=self.state['ast'].get(old['step']))] if old \
                     else [dict(step='spec', node=self.state['ast']['spec'])]
                 self.state['ast'][name] = self.node_put(dict(
@@ -752,29 +792,30 @@ class Run:
                 path.write_bytes(raw)
         return str(path)
 
-    def slice_for(self, scope):
+    def slice_of(self, scope):
+        """The name of the node that holds this scope's slice."""
         kind, _, name = scope.partition(':')
-        if kind in ('card', 'owner', 'reader'):
-            names = [name]
-        elif kind == 'edge':
+        if kind == 'edge':
             edge = next(e for e in self.manifest['crossings'] if e['id'] == name)
-            names = [edge['from'], edge['to']]
-        else:
-            names = ['ROOT']
-        # Shared pieces appear once, in the order the specification has them.
-        wanted = {r for n in names for r in self.packets[n][0]}
-        refs = [r for r in self.pieces if r in wanted]
-        return dict(keys=refs, path=self.text(''.join(self.piece(r) for r in refs)))
+            return f"{edge['from']}:{edge['to']}"
+        return name if kind in ('card', 'owner', 'reader') else 'ROOT'
+
+    def slice_for(self, scope):
+        """The node's key, its text in one file, and the key of every rule and row in it."""
+        reference, pieces = self.packets[self.slice_of(scope)]
+        return dict(key=reference, path=self.text(self.slicer['joined'](pieces)),
+                    lines=[[p['name'], p['key']] for p in pieces
+                           if p['kind'] in ('rule', 'row') and p['name']])
 
     def reopen_changed(self):
-        """After a specification edit, only lanes whose own pieces changed run again."""
+        """After a specification edit, only lanes whose own node changed run again."""
         before = self.state.get('slices', {})
-        changed = {n for n, (refs, _) in self.packets.items() if n in before and before[n] != refs}
+        changed = {n for n, (ref, _) in self.packets.items() if n in before and before[n] != ref}
         if not changed:
             return
         scopes = {'card:' + n for n in changed} | {'ROOT'} | {
             'edge:' + e['id'] for e in self.manifest['crossings']
-            if changed & {e['from'], e['to']}}
+            if changed & {e['from'], e['to'], f"{e['from']}:{e['to']}"}}
         lanes = {a.rsplit('/', 1)[0] for a in self.state['accepted']} | set(self.state['deferred'])
         stale = [k for k in lanes if k.split('/', 1)[-1] in scopes]
         for key in stale + list({k.split('/')[0] + '/CUT' for k in stale}):
@@ -1232,7 +1273,7 @@ class Run:
             require(raw is not None and hashlib.sha256(raw).hexdigest() == item['sha256'],
                     'missing or changed standing rules: ' + name)
             texts[name] = raw.decode('utf-8')
-            keys[name] = store.put('host', 'rule', name, texts[name])
+            keys[name] = store.put(store.place(store.top('host'), 'piece', name), texts[name])
         default, by_operator = list(given['default']), dict(given['operators'])
         used = set(default).union(*by_operator.values())
         require(used == set(texts), 'standing rules and their table differ: '
@@ -1382,7 +1423,7 @@ class Run:
             # Which keys this call held, so a record can be traced to exact bytes.
             row['keys'] = self.put('keys', dict(
                 script=frame.get('script', {}).get('key'),
-                slice=frame.get('slice', {}).get('keys'),
+                slice=frame.get('slice', {}).get('key'),
                 standing_rules=rules.get('standing_rules_keys'), **doctrine))['sha256']
             self.state['active'][frame['ticket']] = dict(
                 address=frame['address'], run=frame['run'], attempt=frame['attempt'],
@@ -1441,9 +1482,7 @@ class Run:
         """The names a sentence may cite: the rules and rows of this scope's own slice."""
         if not self.packets:
             return []
-        text = Path(self.slice_for(scope)['path']).read_text(encoding='utf-8')
-        return list(dict.fromkeys(p['name'] for p in self.slicer['split'](text)
-                                  if p['kind'] in ('rule', 'row') and p['name']))
+        return list(dict.fromkeys(name for name, _ in self.slice_for(scope)['lines']))
 
     def cases(self, node, result):
         """Load the English suite, cap it, and hand on a reference. An overrun is not retried.
@@ -2273,7 +2312,7 @@ class Run:
             report=self.state.get('audit_report'), previous=None, subject=lanes[0],
             also=lanes[1:], beats={}, now=time.time(), budget=30, returned=[],
             unconsumed=[], env=None, spec=None,
-            nodes=audit['read_nodes'](self.directory, self.state),
+            session=self.directory, nodes=audit['read_nodes'](self.directory, self.state),
             doctrine=str(self.auditing) if self.auditing.exists() else None, asked=None,
             reply=None, canaries=None, changed=None, modules=None, gate_notes={},
             registry=audit['registry'](self.directory),
@@ -2521,8 +2560,11 @@ class Run:
             before = self.state['frozen'].get(card)
             self.state['frozen'][card] = tests
             if before is not None and before != tests:
+                edges = ['edge:' + e['id'] for e in self.manifest['crossings']
+                         if card in (e['from'], e['to'])]
                 for job in self.execution['follows']:
-                    self.discard(f'{job}/card:{card}')     # built against tests that changed
+                    for scope in ['card:' + card, *edges]:
+                        self.discard(f'{job}/{scope}')     # made against tests that changed
 
     def gate_failed(self, address, notes, judgments=None):
         """Record a failure the run already holds, from the host's stored reply, so that
@@ -2871,9 +2913,12 @@ class Run:
         kind, _, name = scope.partition(':')
         followed = self.execution['follows'].get(job)
         if followed:
-            # From the job it follows, a lane takes its own scope only.
+            # From the job it follows, a lane takes its own scope only, or a handoff's two ends.
+            mine = {scope} if kind != 'edge' else {
+                'card:' + e[end] for e in self.manifest['crossings'] if e['id'] == name
+                for end in ('from', 'to')}
             admitted = [p for p in admitted
-                        if not p.startswith(followed + '/') or p.split('/')[1] == scope]
+                        if not p.startswith(followed + '/') or p.split('/')[1] in mine]
         if kind in ('card', 'edge'):
             # Its own lane in full, and the final result of each declared crossing neighbour.
             own = [p for p in admitted if p.split('/')[1] == scope]
@@ -2978,8 +3023,9 @@ class Run:
                             if self.blocked(lanes, job, scope, waiting):
                                 waiting.add(key)
                                 grew = True
-                    # While an earlier job is still running, only per-feature lanes start early.
-                    early = bool(flying) and job in self.execution['follows']
+                    # While lanes run, only those of one epoch or one handoff start beside them.
+                    chain = {*self.execution['follows'], *self.execution['follows'].values()}
+                    early = bool(flying) and job in chain
                     for scope, nodes in lanes[job].items():
                         key = job + '/' + scope
                         if key in waiting or key in self.state['deferred'] or self.done(nodes) \
@@ -3006,8 +3052,8 @@ class Run:
                             future = pool.submit(self.follow, lanes, key, nodes, run, rev, context)
                             flying[future] = key
                     if flying:
-                        if job in self.execution['follows'].values():
-                            continue    # the job that follows this one may have ready lanes too
+                        if job in self.state['jobs'] or job in self.execution['follows'].values():
+                            continue    # a job after this one may have ready lanes too
                         break
                     for scope, nodes in lanes[job].items():
                         key = job + '/' + scope

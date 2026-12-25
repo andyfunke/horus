@@ -3,7 +3,7 @@
   "skills": {
     "canary": {
       "repo": "andyfunke/canary",
-      "commit": "7a5ff87f51640497187f454780b13442ece34bd4",
+      "commit": "a501d98dadf9655c76909452344c0fb2324b8d5f",
       "files": {
         "SKILL.md": {
           "local": "canary/SKILL.md",
@@ -12,7 +12,7 @@
         },
         "scripts/canary.py": {
           "local": "canary/scripts/canary.py",
-          "sha256": "bc3f1631d73497f2a56358642ddb6519d63a3aaebb0a6d0596e8b988c017080e",
+          "sha256": "0c8b153cc37014c98d400577d9e96f6fd05a2b6cd05ba167dd7a0bfcc91c7727",
           "source_path": "skills/canary/scripts/canary.py"
         }
       }

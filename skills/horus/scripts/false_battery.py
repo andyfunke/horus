@@ -74,7 +74,7 @@ def run():
     with tempfile.TemporaryDirectory(prefix='false-battery-') as work:
         target = Path(work)
         env = dict(os.environ, PYTHONDONTWRITEBYTECODE='1', GIT_TERMINAL_PROMPT='0')
-        for key in ('PYTHONPATH','PYTHONHOME','PYTHONOPTIMIZE','PYTHONINSPECT'):
+        for key in ('PYTHONPATH','PYTHONHOME','PYTHONOPTIMIZE','PYTHONINSPECT','SUPERGIT'):
             env.pop(key, None)
         if 'FALSE_BATTERY_HOME' in env:
             require(env['FALSE_BATTERY_HOME'], 'empty battery path')
