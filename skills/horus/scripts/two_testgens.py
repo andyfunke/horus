@@ -36,12 +36,18 @@ class TwoTestgens:
         """One of Legis's scripts, by key; a changed file is refused here."""
         return loaded(self.keys['script'](name, self.scripts)[1])
 
+    def rows_tool(self):
+        """The mechanical Testgen, in the engine's own folder; the package was verified when the run was bound."""
+        return loaded(self.tool_script(dict(tool='mechanical')))
+
     # which Testgen
 
     def has_rows(self, scope):
         known = self.__dict__.setdefault('rows_known', {})
+        if self.rowed(scope) and self.rowed(scope)['store']:
+            return True
         if scope not in known:
-            tool, name, first = self.legis_script('mechanical.py'), self.slice_of(scope), [p for _, some in self.packets.values() for p in some]
+            tool, name, first = self.rows_tool(), self.slice_of(scope), [p for _, some in self.packets.values() for p in some]
             known[scope] = any(map(tool['coded'], first)) and any(
                 tool['coded'](p) and p['row'][0].endswith('-' + name) for p in tool['packet'](self.nodes, name))
         return known[scope]
@@ -63,7 +69,8 @@ class TwoTestgens:
             return node
         with self.lock:
             if do == 'cases' and self.undecided(scope):
-                lacking = [c for c in self.manifest['cards'] if scope == 'ROOT' and not self.by_rows('card:' + c)]
+                lacking = [c for c in self.manifest['cards'] if scope == 'ROOT' and (     # rows of a store of their own are not the app's
+                    not self.by_rows('card:' + c) or (self.rowed('card:' + c) or {}).get('store'))]
                 self.state.setdefault('route', {})[scope] = 'english' if lacking else 'mechanical'
                 if lacking:
                     self.note(f"{scope}: English writes the whole suite, no rows were settled for {', '.join(lacking)}")
@@ -76,7 +83,7 @@ class TwoTestgens:
         if do == 'write':
             english = self.english(scope)
             more['cases'] = self.text(json.dumps({k: english[k] for k in ('source', 'scope', 'cuts', 'cases')}, sort_keys=True))
-        return dict(node, recipient='bound runner', tool='mechanical', do=do, store=str((self.directory/'ast').resolve()), **more)
+        return dict(node, recipient='bound runner', tool='mechanical', do=do, store=str(self.rows_store(scope)), **more)
 
     def by_rows(self, scope):
         """What the mechanical Testgen settled here, once its tests are kept."""
@@ -92,7 +99,7 @@ class TwoTestgens:
         """The reply of the bound runner. One that is lost or fails is an `error`, never a held lane."""
         try:
             result = dict(self.invoke(node['recipient'], node['operator'], frame, 'execute'))
-            if not result.get('error') and node['do'] == 'cases':
+            if not result.get('error') and node['tool'] == 'mechanical' and node['do'] == 'cases':
                 result['value'] = self.rows_suite(node, Path(result['value']))
         except Exception as error:
             result = dict(ticket=frame['ticket'], output=node['output'], value=None, current=True, consumed=True,
@@ -101,7 +108,7 @@ class TwoTestgens:
                 frame['read_instruction']()
             except Exception:
                 pass                                                # it was read before it was lost
-        return dict(result, tool='mechanical')
+        return dict(result, tool=node['tool'])
 
     def rows_suite(self, node, path):
         """The mechanical cases have the shape of the English tree, so everything later reads them alike."""
@@ -109,7 +116,7 @@ class TwoTestgens:
         tree = tool['checked'](json.loads(path.read_text()))
         if not any(True for _ in tool['leaves'](tree)):
             raise ValueError('it wrote no case: ' + '; '.join(c['title'] for c in tree['children'])[:400])
-        rows = json.loads(path.with_name('open.json').read_text())
+        rows = json.loads(path.with_name('open.json').read_text()) + self.rows_left(scope)
         for i, row in enumerate(rows, 1):
             row['row'] = row['row'] or f'OPEN-{i}'                  # one that names no row gets a name to cite
         reference = self.put(node['address'] + '/cases', dict(tree=tree))
@@ -168,7 +175,7 @@ class TwoTestgens:
 
     def settle_rows(self, scope, english, reply):
         """The two booleans of every test, its number, and the switch's word on the whole."""
-        tool, mech = self.legis_script('mechanical.py'), self.state['mechanical'][scope]
+        tool, mech = self.rows_tool(), self.state['mechanical'][scope]
         made, laid = Path(mech['folder'])/'tests', {Path(p).name: Path(p) for p in reply['files']}
         for name, path in laid.items():
             self.need((made/name).read_bytes() == path.read_bytes(), 'not the test file that was made: ' + str(path))
@@ -178,6 +185,8 @@ class TwoTestgens:
             epoch = self.text(file.read_text())
             tests.update({name: dict(number=numbers[t['case']], keys=t['keys']) for name, t in witness['tests'].items()})
         said = tool['summary'](made, made.with_name('cases.json'))
+        left = len(mech['owed']) - len(self.rows_left(scope))           # sentences that are no row stand last
+        said['cut'] = [*said['cut'], *(r['row'] for r in mech['owed'][left:])]
         receipt = self.legis_script('switch.py')['resolve'](True, said)
         with self.lock:
             for name in said['rejected']:                           # its successor is written by English, under its number
@@ -211,7 +220,7 @@ class TwoTestgens:
 
     def rows_marks(self, scope, files):
         """The mechanical tests in these files, read again, in the shape of testgen.py's marks."""
-        tool, kept, out = self.legis_script('mechanical.py'), self.by_rows(scope)['tests'], {}
+        tool, kept, out = self.rows_tool(), self.by_rows(scope)['tests'], {}
         for file in files:
             for name, m in tool['marks'](Path(file).read_text(), ['key']).items():
                 test = kept.get(f'{Path(file).stem}.{name}')
@@ -292,7 +301,7 @@ class TwoTestgens:
             frame, result = self.step(dict(
                 self.book['operators']['horus.epoch_qualify'], operator='horus.epoch_qualify', scope=scope, job=node['job'],
                 requires=[], address=f"{node['address']}/{do}", recipient='bound runner', tool='mechanical', do=do,
-                store=str((self.directory/'ast').resolve()), folder=folder, **more), {})
+                store=str(self.rows_store(scope)), folder=folder, **more), {})
             self.record_step(frame, result, status='failed' if result.get('error') else 'settled')
             self.retire(frame, result, 'rule')
             return result

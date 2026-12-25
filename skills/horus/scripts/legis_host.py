@@ -21,6 +21,8 @@ SETTINGS = dict(
     code_first=True,
     # A scope whose specification has rows goes to the mechanical Testgen first. False: the English one alone.
     mechanical=True,
+    # The engines that work beside the rail, by name; None for every one in the package. Off with `mechanical`.
+    engines=None,
     stall_seconds=None,         # for a host that cannot tell whether its worker is alive: silence that means it is not
     silent_seconds=900,         # silence after which a ticket is marked silent for the reader; stops nothing
     # A worker may hold these tools and no others, under whichever names its host uses.
@@ -59,9 +61,11 @@ EDITORS = ('horus.wire', 'horus.flash')
 # the tests of an epoch, its plan and code, the wire of a handoff, or a heal.
 TIERS = dict(Testgen='testgen', Build='featuregen', Wiring='wiring', Healing='healing')
 OWNED = ('megistus.testgen', 'megistus.root_integration_testgen', 'megistus.lower_plan',
-         'megistus.lower_code', 'horus.wire', 'horus.flash')
-# The sentences come from one single call. It has the tools of the test writer and shares its opening.
-SEATED_TOOLS = (*OWNED, 'hecate.enumerate')
+         'megistus.lower_code', 'horus.wire', 'horus.flash', 'oracle.choose', 'oracle.node')
+# The sentences come from one single call, and so does each half of a row. It has the tools of the test writer and
+# shares its opening.
+SEATED_TOOLS = (*OWNED, 'hecate.enumerate', 'hecate.sentences', 'megistus.rules', 'megistus.cases', 'megistus.screens',
+                'megistus.answers')
 JUDGE_FROM = ('Judge once, from the report and the hash keys. Open a test or a file only for a row '
               'the report leaves in doubt. Do not reread every test.')
 FAULTS = ('branch', 'counterexample')
@@ -267,6 +271,7 @@ def module(path):
 RECEIPTS = _load_receipts()
 SCHEDULER = SimpleNamespace(**module(ROOT / 'scripts' / 'scheduler.py'))
 TWO = SimpleNamespace(**module(ROOT / 'scripts' / 'two_testgens.py'))
+ENGINES = SimpleNamespace(**module(ROOT / 'scripts' / 'engines.py'))
 
 
 def receipting(host, step, *args):
@@ -281,7 +286,7 @@ def receipting(host, step, *args):
         return None
 
 
-class Run(TWO.TwoTestgens):
+class Run(TWO.TwoTestgens, ENGINES.Engines):
     need = staticmethod(require)
     RateLimit = RateLimit
     Busy = Busy
@@ -302,7 +307,7 @@ class Run(TWO.TwoTestgens):
         self.parallax = namespace['runner_review']
         self.ada_receipt = namespace['decision_receipt']
         self.entries['horus'] = str(ROOT / ('SKILL.md' if (ROOT/'SKILL.md').exists() else 'PROCEDURE.md'))
-        root = Path(directory)
+        root = self.root = Path(directory)
         self.compile = module(root/'legis/scripts/legis.py')['compile_rail']
         self.book = load(root/'legis/references/Legis.json')
         self.guards = self.book['guards']
@@ -332,7 +337,7 @@ class Run(TWO.TwoTestgens):
         self.calls_in_flight = []     # stall clocks, to tell a queued worker from a silent one
         self.parallel = False         # two workers have been seen producing at once
         self.landing = threading.Lock()     # heals are tried one at a time
-        self.queue = None
+        self.queue, self.reading = None, threading.Lock()
         self.alone, self.probe_after = False, 0   # dropped to one mid-run; when to try two again
         self.slots = threading.Condition()
         self.lock = threading.RLock()
@@ -582,10 +587,10 @@ class Run(TWO.TwoTestgens):
                 self.named_files(frame['operator'], result)
             for path, sha in list(written.items()):
                 old = self.state['owned'].get(path)
-                if old and old.get('testgen') and not frame.get('tool'):     # not English's to change
+                if old and (old.get('testgen') or old.get('engine')) and not frame.get('tool'):     # not an agent's to change
                     if sha != old['sha']:
                         Path(path).write_bytes((self.store/old['sha']).read_bytes())
-                        self.note('a mechanical test file was changed, put back: ' + path)
+                        self.note(('a mechanical test file' if old.get('testgen') else 'a file an engine wrote') + ' was changed, put back: ' + path)
                     del written[path]
                     continue
                 if old:
@@ -600,11 +605,14 @@ class Run(TWO.TwoTestgens):
             node.update({'in': inputs}, out=outputs, paths=paths)
             ref = self.node_put(node)
             self.state['ast'][step] = ref
+            olds = {path: self.state['owned'].get(path) for path in written}
             for path, sha in written.items():
                 self.state['owned'][path] = dict(sha=sha, step=step, scope=frame.get('scope'),
                                                  operator=frame['operator'])
-                if frame.get('tool'):
+                if frame.get('tool') == 'mechanical':
                     self.state['owned'][path]['testgen'] = frame['tool']
+                elif (old := olds.get(path) or {}).get('engine'):            # a repair by an engine keeps the owner
+                    self.state['owned'][path]['engine'] = old['engine']
             self.save()
 
     def record_refusal(self, frame, result):
@@ -665,7 +673,7 @@ class Run(TWO.TwoTestgens):
         first = outputs.get(node.get('restart')) or self.state['accepted'].get(node.get('restart'))
         value = first['value'] if node.get('gate') and first else node['address']
         return dict(by_rule='code first', evidence='rule: code first', current=True,
-                    output=node['output'], value=value, revision=revision)
+                    output=node['output'], value=value, revision=revision, **self.engine_wrote(node))
 
     def report_body(self, result):
         reference = result.get('report')
@@ -1489,7 +1497,10 @@ class Run(TWO.TwoTestgens):
                         for k, v in context.items()})
         if self.packets:
             frame['slice'] = self.slice_for(node['scope'])
-        script = 'mechanical.py' if node.get('tool') else self.book['operators'].get(node['operator'], {}).get('script')
+        script = None if node.get('tool') else self.book['operators'].get(node['operator'], {}).get('script')
+        frame.update(self.engine_frame(node))
+        if node.get('tool'):
+            frame['script'] = dict(path=str(self.tool_script(node)))
         again = node.pop('mend', None) or self.turned(node['address'])
         if again:
             frame['turned_back'] = again
@@ -1497,6 +1508,8 @@ class Run(TWO.TwoTestgens):
             and node['scope'] == 'ROOT'
         if central:
             script = 'report.py'
+            if not node.get('only'):
+                self.compile_changed()
         if self.code_first and node['operator'] in MECHANICAL:
             frame['mechanical'] = True
         if node['operator'] in WRITERS + EDITORS:
@@ -2386,7 +2399,7 @@ class Run(TWO.TwoTestgens):
                         outputs.pop(old['address'], None)
                 keep()
                 continue
-            if self.by_rule(n, context):
+            if self.by_rule(n, context) or self.nobody_needed(n):
                 outputs[n['address']] = self.pass_by_rule(n, run, revision, outputs)
                 ruled = dict(n, run=run, attempt=0, operator=n['operator'], revision=revision)
                 eid = f"rule/{run}/{n['address']}"
@@ -2395,11 +2408,13 @@ class Run(TWO.TwoTestgens):
                     + (['F.files'] if n['operator'] == 'megistus.code' else []),
                     ruled, 'execute', n['recipient']))
                 self.record_step(dict(ruled, exchange=eid),
-                                 outputs[n['address']] | {'files': []})
+                                 {'files': []} | outputs[n['address']])
                 receipting(self, RECEIPTS.Ledger.close, x)
                 pos += 1
                 keep()
                 continue
+            if op == 'horus.epoch_join' and n['job'] == 'Build':
+                self.compile_feature(n['scope'])
             n = self.mechanical_node(n)
             frame, result, review = self.perform(n, run, revision, context, inputs)
             if n.get('tool') and result.get('error'):       # the deadman's switch: English takes the whole scope
@@ -2479,6 +2494,7 @@ class Run(TWO.TwoTestgens):
                         self.state['suites'][n['scope']] = self.put(n['address'] + '/suite', record)
                 if self.produces(op):
                     self.produced_by(result)
+                self.picked(n, result)
                 outputs[n['address']] = result
                 pos += 1
                 keep()
@@ -2680,6 +2696,7 @@ class Run(TWO.TwoTestgens):
                 node, context = self.new_author(job)
             else:
                 self.may_repair(scope.partition(':')[2])
+                self.open_to_healing(scope, job['rows'])
                 node, number = self.outside('horus.flash', scope, 'Healing')
                 node['task'] = f'healing/{scope}' + (f'#{number}' if number > 1 else '')
                 context = dict(offenders=job['rows'], attempts=self.tries(job['rows']),
@@ -2835,6 +2852,7 @@ class Run(TWO.TwoTestgens):
                 require(suites.get(p) == scope, 'not a test file of ' + scope + ': ' + p)
                 continue
             require(p not in suites, 'a frozen test may not be changed: ' + p)
+            require(not self.state['owned'].get(p, {}).get('engine'), 'an engine wrote it from the rows, so no agent may change it: ' + p)
             require(p in owned and self.touched(owned[p])[1] == writes or p not in owned and (
                 not mine or any(Path(p).is_relative_to(m) for m in mine)), f'not a file of {scope}: {p}')
 
@@ -2951,6 +2969,8 @@ class Run(TWO.TwoTestgens):
         self.local.lane, self.local.address, self.local.seat = key, nodes[0]['address'], None
         done = False
         try:
+            if key.startswith('Testgen/'):
+                self.rows_first(nodes[0]['scope'])
             results = self.lane(nodes, run, revision, context, saved=key)
             if key.startswith('Build/card:'):
                 self.check_built(nodes[0]['scope'], nodes[-1])
