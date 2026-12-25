@@ -14,7 +14,7 @@ from pathlib import Path
 
 PASS, HOLD, FAIL = 'PASS', 'HOLD', 'FAIL'
 SCHEMA = 'contract.receipt/v1'
-IN = ('IN.size', 'IN.tools', 'IN.budget', 'IN.pins', 'IN.told')
+IN = ('IN.tools', 'IN.budget', 'IN.pins', 'IN.told')
 LOVELACE = dict(select=('L.select', 'L.disposition'), review=('L.decision', 'L.disposition'),
                 admit=('L.admit', 'L.disposition'))
 # Contracts no check exists for yet.
@@ -75,9 +75,9 @@ class Book:
             return self.data['lovelace'].get(phase) or self.positions[operator]
         entry = self.positions.get(operator) or dict(instruction='', reply={}, contracts=[])
         if frame.get('report') and frame.get('suites') and 'report' in entry:
-            return dict(entry['report'])
-        if 'child' in frame and 'healing' in entry:
-            return dict(entry['healing'])
+            return dict(entry['part' if frame.get('only') else 'report'])
+        if 'survivor' in frame and 'ruling' in entry:
+            return dict(entry['ruling'])
         if phase == 'blank' and 'blank_contracts' in entry:
             return dict(entry, contracts=entry['blank_contracts'])
         return entry
@@ -88,9 +88,7 @@ class Book:
             return [*IN, 'R.run', 'R.bound', *LOVELACE[phase]]
         names = [*IN, 'R.run', 'R.bound', 'R.output']
         if phase == 'execute':
-            names += ['R.readonce', 'R.current']
-            if operator not in ('horus.flash', 'megistus.gate_repair'):
-                names.append('R.revision')
+            names += ['R.readonce', 'R.current', 'R.revision']
         names += self.position(operator, frame, phase)['contracts']
         if operator != 'hecate.enumerate':
             names.append('R.noenum')
@@ -128,7 +126,6 @@ class Ledger:
         self.path = Path(folder) / 'records.jsonl'
         self.lock = threading.RLock()
         self.open_ones, self.used, self.latest, self.noted = {}, {}, {}, set()
-        self.revisions = set()     # revisions flash has handed back
         self.previous = None
         try:
             if self.path.is_file():
@@ -315,29 +312,13 @@ def author(ledger, host, frame, reply):
 
 def files(ledger, host, frame, reply):
     found = reply.get('files')
-    must = frame['operator'] in ('megistus.testgen', 'megistus.root_integration_testgen')
+    must = frame['operator'] in ('megistus.testgen', 'megistus.root_integration_testgen') \
+        and not reply.get('overflow')
     if not isinstance(found, (list, dict)) or (must and not found):
         return FAIL, 'the reply names no files'
-    return outcome(all(isinstance(p, str) and os.path.isabs(p) and os.path.isfile(p) for p in found),
+    made = found.values() if isinstance(found, dict) else found       # a healer names its copies
+    return outcome(all(isinstance(p, str) and os.path.isabs(p) and os.path.isfile(p) for p in made),
                    'a named path is not an existing absolute file')
-
-
-def flash_revision(ledger, host, frame, reply):
-    new = reply.get('revision')
-    fresh = isinstance(new, str) and bool(new) and new != frame.get('revision') \
-        and new not in ledger.revisions
-    if fresh:
-        ledger.revisions.add(new)
-    return outcome(fresh, 'unchanged correction')
-
-
-def repair_independent(ledger, host, frame, reply):
-    why = frame.get('gate_failure') or {}
-    if 'sha256' in why:
-        why = host.read(why)
-    return outcome(reply.get('current') is True and bool(reply.get('actor'))
-                   and reply['actor'] != why.get('judge') and not reply.get('stall'),
-                   'not current, unnamed, by the judge or stalled')
 
 
 def judgments(ledger, host, frame, reply):
@@ -363,7 +344,7 @@ def tree(ledger, host, frame, reply):
     if not (isinstance(row, dict) and isinstance(row.get('bytes'), bytes)
             and hashlib.sha256(row['bytes']).hexdigest() == row.get('sha256')):
         return FAIL, 'unresolved case list'
-    host.bounded(json.loads(row['bytes']))
+    host.testgen()['checked'](json.loads(row['bytes']))
     return PASS, None
 
 
@@ -434,36 +415,18 @@ def findings(ledger, host, frame, reply):
     return PASS, None
 
 
-def finding(ledger, host, frame, reply):
-    return outcome(bool(reply.get('finding')) and reply.get('owner') == frame['child']['owner']
-                   and reply.get('original_revision') == frame.get('revision'),
-                   'no finding, or not the child\'s owner and revision')
-
-
-def reader(ledger, host, frame, reply):
-    return outcome(reply.get('reader') == frame['scope'][7:] and bool(reply.get('receipt')),
-                   'wrong reader observation')
-
-
-def readers(ledger, host, frame, reply):
-    return outcome(reply.get('readers') == frame['child']['readers'], 'reader mismatch')
-
-
-def caller(ledger, host, frame, reply):
-    return outcome(reply.get('caller_ticket') == frame['caller']['ticket']
-                   and reply.get('healing_run') == frame.get('run'), 'wrong healing return')
+def ruling(ledger, host, frame, reply):
+    host.ruling(reply)
+    return PASS, None
 
 
 JUDGES = {'A.author': author, 'F.files': files,
-          'flash.revision': flash_revision, 'repair.independent': repair_independent,
           'G.claim': claim, 'G.judgments': judgments, 'G.records': records, 'enum.tree': tree,
           'suite.frozen': suite_frozen, 'suite.green': suite_green,
           'suite.independent': independent, 'report.complete': report_complete,
           'report.green': report_green, 'exam.witness': exam_witness,
           'exam.independent': exam_independent, 'deliver.no_findings': no_findings,
-          'deliver.effect': effect, 'audit.findings': findings, 'audit.finding': finding,
-          'reader.observed': reader, 'reopen.readers': readers,
-          'rejoin.caller': caller}
+          'deliver.effect': effect, 'audit.findings': findings, 'audit.ruling': ruling}
 
 
 def parallax_verdicts(frame, data, result):

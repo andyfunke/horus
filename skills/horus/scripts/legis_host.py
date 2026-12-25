@@ -3,6 +3,7 @@ import copy
 import hashlib
 import json
 import os
+import re
 import threading
 import time
 from concurrent.futures import FIRST_COMPLETED, ThreadPoolExecutor, wait
@@ -12,29 +13,21 @@ from uuid import uuid4
 
 ROOT = Path(__file__).resolve().parents[1]
 
-# Limits proposed by the patch plan. Run(settings={...}) overrides any of them.
+# What a host may set with Run(settings={...}). Nothing here limits how much a run may think, write or
+# repair: every stop is read from the run itself.
 SETTINGS = dict(
     receipts=True,              # one contract receipt per contract per exchange; records only
     # Code first, run tests: paper gates are advisory, one report judges, only reds cost a model.
     code_first=True,
-    frame_limit_bytes=120_000,
-    attempt_limit=3,            # attempts at one position
-    repair_limit=3,             # repairs of one feature in a run
-    gate_repair_limit=3,        # repair rounds of one failed gate before the feature is set aside
-    stall_seconds=30,           # silence during inference; None where tokens cannot be observed
-    silent_seconds=900,         # when a ticket with no other bound is marked silent
-    provider_retry_limit=5,     # provider-limit retries of one send
-    case_limit=40,              # sentences kept in one English suite
-    case_bytes=24_000,          # size of the kept suite
-    swarm_floor=None,           # the width from the start; None is one slot for every epoch
-    swarm_ceiling=None,         # the most that run at once; None is every epoch, and 28 at least
+    stall_seconds=None,         # for a host that cannot tell whether its worker is alive: silence that means it is not
+    silent_seconds=900,         # silence after which a ticket is marked silent for the reader; stops nothing
     # A worker may hold these tools and no others, under whichever names its host uses.
     shell_tools=('shell', 'Bash'),
     file_tools=('filesystem', 'Read', 'Write', 'Edit'),
     return_tools=('SubagentHandback',),   # the host's own channel for handing a reply back
     # Steps that run something. Every other step gets files only.
     shell_operators=('chiron.install', 'megistus.code', 'megistus.lower_code', 'megistus.trace_wire',
-                     'horus.run_suite', 'reader.execute', 'horus.epoch_qualify', 'horus.wire',
+                     'horus.run_suite', 'horus.epoch_qualify', 'horus.wire',
                      'horus.root_join', 'horus.flash', 'horus.deliver', 'horus.reproduce',
                      'examiner.independent'),
 )
@@ -59,18 +52,20 @@ FILES = 'Reply `files`: the absolute path of every file you wrote or changed. Th
 WRITERS = ('megistus.testgen', 'megistus.root_integration_testgen',
            'megistus.lower_code')
 # These name what they changed, which may be nothing.
-EDITORS = ('horus.wire', 'megistus.gate_repair', 'horus.flash')
-# Three tiers of epochs. One agent owns one epoch of one tier: every step in which its suite and
-# tests, its plan and code, or the wire of its handoff are made.
-TIERS = dict(Testgen='testgen', Build='featuregen', Wiring='wiring')
-OWNED = ('hecate.enumerate', 'megistus.testgen', 'megistus.root_integration_testgen',
-         'megistus.lower_plan', 'megistus.lower_code', 'horus.wire')
+EDITORS = ('horus.wire', 'horus.flash')
+# Four tiers of jobs. An agent takes a job from the queue and does every step of it that makes files:
+# the tests of an epoch, its plan and code, the wire of a handoff, or a heal.
+TIERS = dict(Testgen='testgen', Build='featuregen', Wiring='wiring', Healing='healing')
+OWNED = ('megistus.testgen', 'megistus.root_integration_testgen', 'megistus.lower_plan',
+         'megistus.lower_code', 'horus.wire', 'horus.flash')
+# The sentences come from one single call. It has the tools of the test writer and shares its opening.
+SEATED_TOOLS = (*OWNED, 'hecate.enumerate')
 JUDGE_FROM = ('Judge once, from the report and the hash keys. Open a test or a file only for a row '
               'the report leaves in doubt. Do not reread every test.')
-FAULTS = ('fault', 'branch', 'caller', 'child', 'counterexample', 'repair', 'finding')
+FAULTS = ('branch', 'counterexample')
 # Context that carries worker results travels by reference.
-BY_REFERENCE = ('gate_failure', 'fault', 'operand', 'finding', 'repair', 'counterexample', 'branch',
-                'branch_result', 'residuals', 'suites', 'gate_failures', 'findings')
+BY_REFERENCE = ('operand', 'counterexample', 'branch', 'branch_result', 'residuals', 'suites',
+                'gate_failures', 'findings', 'offenders', 'attempts', 'ruling', 'survivor')
 
 
 class Hold(RuntimeError):
@@ -93,8 +88,18 @@ class Busy(Exception):
     """The host serves one request at a time and could not take this one. Nothing was sent."""
 
 
-class Stale(Hold):
-    """A repair replaced what this return was computed from: discard it and rerun."""
+class Fault(Hold):
+    """Something built is wrong. The lane hands over the offenders, Healing takes them, and what was
+    judged is judged again. An offender is a row of the central report, or one like it: `feature`,
+    `test`, `status`, `error` and `offender` {key, epoch, edge}. One no test can show is `seen`."""
+
+    def __init__(self, reason, offenders):
+        super().__init__(reason)
+        self.offenders = offenders
+
+
+def named(row):
+    return f"{row['feature']}/{row['test']}"
 
 
 def require(test, reason):
@@ -231,10 +236,6 @@ NO_ENUMERATION = ('Do not call Triple Hecate or expand a set of cases or causes,
 READ_ONLY = ('Report only. Change no file. A gate that edits what it judges is refused. Reply '
              'notes: what failed, naming the test, file and line, for each judgment that is not PASS; '
              'and spec_gaps: [{judgment, note}] where only the specification can settle it.')
-REPAIR = ('Fix only what the failed judgments name, using the notes and the specification slice. '
-          'Change no frozen test. Do not judge your own work. Reply value (what you produced), '
-          'changed (the files), and spec_gaps: [{judgment, note}] for anything only the '
-          'specification can settle.')
 # Books a session may have started on and resume here: the compiled order is the same. None is
 # listed: a session from before the English-suite Testgen has other positions and starts afresh.
 SAME_ORDER_BOOKS = ()
@@ -262,6 +263,7 @@ def module(path):
 
 
 RECEIPTS = _load_receipts()
+SCHEDULER = SimpleNamespace(**module(ROOT / 'scripts' / 'scheduler.py'))
 
 
 def receipting(host, step, *args):
@@ -301,10 +303,7 @@ class Run:
         self.book = load(root/'legis/references/Legis.json')
         self.guards = self.book['guards']
         self.manifest = copy.deepcopy(manifest)
-        require('healing' not in manifest, 'Healing needs a suspended parent')
         self.execution = self.compile(self.manifest)
-        # What the compiler itself calls this execution; a repair's caller is checked against it.
-        self.compiled_identity = dict(self.execution['identity'])
         # Never inherit accepted delivery positions from a pre-gate session.
         self.execution['identity']['false_battery'] = BATTERY_VERSION
         self.act = act
@@ -318,10 +317,6 @@ class Run:
         self.tools = tools
         self.snapshot = snapshot      # host callable: a digest of the files a gate judges
         self.settings = dict(SETTINGS, **(settings or {}))
-        # A repair position runs under the bounds of the gate it serves unless given its own.
-        if 'megistus.gates' in self.binding:
-            self.binding = dict(self.binding)
-            self.binding.setdefault('megistus.gate_repair', dict(self.binding['megistus.gates']))
         self.local = threading.local()
         self.code_first = bool(self.settings['code_first'])
         if self.code_first:
@@ -332,8 +327,8 @@ class Run:
         self.limited = False          # a provider limit changes how the swarm grows back
         self.calls_in_flight = []     # stall clocks, to tell a queued worker from a silent one
         self.parallel = False         # two workers have been seen producing at once
-        self.claimed = set()          # lanes a thread has taken, so none runs twice
-        self.awaiting = set()         # lanes waiting for an owner's tests before a repair
+        self.landing = threading.Lock()     # heals are tried one at a time
+        self.queue = None
         self.alone, self.probe_after = False, 0   # dropped to one mid-run; when to try two again
         self.slots = threading.Condition()
         self.lock = threading.RLock()
@@ -378,12 +373,13 @@ class Run:
             except FileExistsError:
                 raise Hold('existing session: reconcile before restarting') from None
             self.state = dict(identity=self.execution['identity'], active={}, accepted={},
-                              attempts={}, jobs={}, children={}, history=[], deferred={},
+                              attempts={}, jobs={}, history=[], deferred={},
                               saved={}, partial=None, complete=False,
                               spend=dict(calls=0, tokens=0), ledger=[],
-                              retry={}, repairs={}, producers=[], current={}, reads={}, healed={},
-                              frozen={}, suites={}, findings={}, gate_failures=[],
-                              case_lists={})
+                              retry={}, producers=[], frozen={}, suites={}, findings={},
+                              gate_failures=[], case_lists={}, cut={}, second_pass=[], agents={},
+                              seats=0, changes=[],
+                              healing=dict(tried=[], attempts={}, ruled=[], held={}))
             self.save()
         self.state.setdefault('advisories', [])
         self.state.setdefault('ast', {})
@@ -403,10 +399,6 @@ class Run:
             receipting(self, self._receipt_start)
 
     # Contract receipts. These methods only read the run; receipts.py writes.
-
-    def bounded(self, tree):
-        return self.testgen()['bounded'](tree, self.settings['case_limit'],
-                                         self.settings['case_bytes'])
 
     def _receipt_start(self, ledger):
         where = RECEIPTS.occurrence(dict(revision=self.manifest['authority'],
@@ -505,7 +497,7 @@ class Run:
         """path -> sha of the files a reply says it wrote, hashed here."""
         files = result.get('files')
         if op in WRITERS or op in EDITORS:
-            require(isinstance(files, list) and (files or op in EDITORS),
+            require(isinstance(files, list) and (files or op in EDITORS or result.get('overflow')),
                     f'{op}: the reply names no files, so its output cannot be recorded')
         if not isinstance(files, (list, dict)):
             return {}
@@ -520,7 +512,7 @@ class Run:
         latest = {}
         for key, ref in self.state['ast'].items():
             step, _, attempt = key.rpartition('#')
-            if not attempt.isdigit():     # a heal or correction inside a report: '…#2/edit-0'
+            if not attempt.isdigit():
                 continue
             if step and (step not in latest or int(attempt) > latest[step][0]):
                 latest[step] = (int(attempt), key, ref)
@@ -530,8 +522,7 @@ class Run:
             match = None
             for root in (run, self.manifest['execution']):
                 wanted = root + '/' + address
-                within = sorted(k for k in latest if k.startswith(wanted + '/')
-                                and not k.endswith('/repair'))
+                within = sorted(k for k in latest if k.startswith(wanted + '/'))
                 match = latest.get(wanted) or (latest[within[-1]] if within else None)
                 if match:
                     break
@@ -543,10 +534,7 @@ class Run:
         """One node for a step that settled or failed. Raises Hold when it cannot be recorded."""
         step = f"{frame['run']}/{frame['address']}#{frame.get('attempt', 0)}"
         steps = list(frame.get('requires') or ())
-        steps += [a for a in frame.get('admitted_inputs') or {} if a not in steps
-                  and not a.startswith('repair/')]
-        if frame.get('operator') == 'megistus.gate_repair':
-            steps.append(frame['address'].removesuffix('/repair'))
+        steps += [a for a in frame.get('admitted_inputs') or {} if a not in steps]
         slices = [frame['slice']['key']] if frame.get('slice') else []
         ledger = getattr(self, 'receipts', None)
         x = ledger and ledger.of(frame.get('exchange') or frame.get('ticket'), 'execute')
@@ -586,7 +574,8 @@ class Run:
                         tampered.append(dict(key=name.split('@')[0], path=path,
                                              owner_step=owner.get('step')))
                 node['tampered'] = tampered
-            written = self.named_files(frame['operator'], result) if not judged else {}
+            written = {} if judged or status == 'failed' and not result.get('files') else \
+                self.named_files(frame['operator'], result)
             for path, sha in written.items():
                 old = self.state['owned'].get(path)
                 if old:
@@ -614,22 +603,9 @@ class Run:
             self.note(f"not recorded: {frame['address']}: {type(error).__name__}: {error}")
 
     def record_report(self, frame, body):
-        """Heals and test corrections the report made, one node each, then the files it ran."""
+        """The files the report ran and nobody had recorded yet."""
         step = f"{frame['run']}/{frame['address']}#{frame.get('attempt', 0)}"
         with self.lock:
-            for number, edit in enumerate(body.get('edits') or []):
-                path, old = edit['file'], self.state['owned'].get(edit['file'])
-                name = f'{step}/edit-{number}'
-                before = self.file_key(path, edit['before'], edit.get('feature'))
-                after = self.file_key(path, edit['after'], edit.get('feature'))
-                parent = [dict(step=old['step'], node=self.state['ast'].get(old['step']))] if old \
-                    else [dict(step='spec', node=self.state['ast']['spec'])]
-                self.state['ast'][name] = self.node_put(dict(
-                    op=edit['op'], step=name, to=edit.get('by'), scope=edit.get('feature'),
-                    status='settled', paths={before.split('@')[0]: path},
-                    **{'in': [before], 'from': parent}, out=[after]))
-                self.state['owned'][path] = dict(sha=edit['after'], step=name,
-                                                 scope='card:' + str(edit.get('feature')))
             for path in body.get('files') or []:
                 if path not in self.state['owned'] and self.file_sha(path):
                     self.state['owned'][path] = dict(sha=self.file_sha(path), step=step,
@@ -665,7 +641,7 @@ class Run:
     def by_rule(self, node, context):
         """Code first: this position is passed without a worker."""
         if not self.code_first or node['job'] not in self.execution['after'] \
-                or 'caller' in context or 'branch' in context:
+                or 'branch' in context:
             return False
         if node.get('gate'):
             return node['gate'] != 'root'
@@ -674,45 +650,45 @@ class Run:
         return node['operator'] in ADVISORY
 
     def pass_by_rule(self, node, run, revision, outputs):
-        with self.lock:
-            record = self.state.get('gate_repairs', {}).get(run + '/' + node['address'])
-            if record and record['open']:
-                # Notes already bought stay visible; they block nothing.
-                self.state['advisories'].append(dict(
-                    address=node['address'], judgments=record['open']['failed'],
-                    notes=record['open']['notes']))
-                record['open'] = None
         first = outputs.get(node.get('restart')) or self.state['accepted'].get(node.get('restart'))
         value = first['value'] if node.get('gate') and first else node['address']
         return dict(by_rule='code first', evidence='rule: code first', current=True,
                     output=node['output'], value=value, revision=revision)
 
-    def judge_report(self, frame, result):
-        """The central report: every feature and crossing listed, and every row green."""
+    def report_body(self, result):
         reference = result.get('report')
         row = self.record(reference) if self.record and isinstance(reference, str) else None
         require(isinstance(row, dict) and isinstance(row.get('bytes'), bytes)
                 and hashlib.sha256(row['bytes']).hexdigest() == row.get('sha256'),
                 'unresolved report record')
         body = json.loads(row['bytes'])
-        rows = body.get('rows')
-        require(isinstance(rows, list) and rows, 'the report lists no test')
+        require(isinstance(body.get('rows'), list) and body['rows'], 'the report lists no test')
+        return body
+
+    def judge_report(self, frame, result):
+        """The central report: every feature and crossing listed, and every row green."""
+        body = self.report_body(result)
+        rows = body['rows']
         with self.lock:
             self.state['audit_report'] = body          # a red one too: Ariadne reads it
-        with self.lock:
             # Raised whether or not the report is green; the session keeps them for the owner.
             self.state['faults'] = body.get('faults') or []
             self.save()
-        self.record_report(frame, body)       # heals happened even when the report is still red
+        self.record_report(frame, body)
         tested = {r['feature'] for r in rows if r['test'] != 'wiring'}
         wired = {r['feature'] for r in rows if r['test'] == 'wiring'}
         missing = sorted(set(self.manifest['cards'] + ['ROOT']) - tested) + sorted(
             {f"{e['from']}-{e['to']}" for e in self.manifest['crossings']} - wired)
         require(not missing, 'the report leaves out: ' + ', '.join(missing))
-        bad = [f"{r['feature']} {r['test']} {r['status']}" for r in rows if r['status'] != 'green']
-        require(not bad, f'central report: {len(bad)} rows not green: ' + '; '.join(bad[:8]))
         require(result.get('actor') and result['actor'] not in self.state['producers'],
                 'the report was not run by an independent runner')
+        bad = [r for r in rows if r['status'] != 'green'] + [
+            dict(feature=found['owner'], test='finding ' + name, status='seen', error=found['said'],
+                 offender=dict(key=None, epoch=found['owner'], edge=None))
+            for name, found in self.state['findings'].items() if found['status'] == 'open']
+        if bad:
+            raise Fault(f'central report: {len(bad)} rows not green: ' + '; '.join(
+                f"{r['feature']} {r['test']} {r['status']}" for r in bad[:8]), bad)
         with self.lock:
             self.state['report'] = self.put('report', body)
 
@@ -755,7 +731,8 @@ class Run:
             self.discard(key)
             self.state['jobs'].pop(key.split('/')[0], None)
             self.state['deferred'].pop(key, None)
-        self.state.update(partial=None, complete=False)
+        self.state.update(partial=None, complete=False,
+                          healing=dict(tried=[], attempts={}, ruled=[], held={}))
 
     def save(self):
         tmp = self.path.with_suffix('.tmp')
@@ -837,54 +814,88 @@ class Run:
                 self.state['spend']['tokens'] += used - row['charged']
                 row.update(usage={k: usage[k] for k in ('input', 'output')}, charged=used)
 
-    # One agent owns one epoch of one tier. The host starts it at the first step there and continues
-    # the same one at the later steps; Horus holds a step done by anyone else, or by an agent that
-    # has worked on anything else: the one who wrote the tests never writes the code.
+    # Every step that makes files is done by an agent the queue gives. It has not touched the epoch
+    # before in another job, so nobody checks their own work. It keeps the job until the lane's last
+    # such step, and starts the next one with a clean context.
 
     @staticmethod
     def owned(node):
         return node.get('job') in TIERS and node['operator'] in OWNED
 
-    def epoch_agent(self, node):
-        tier, scope = TIERS[node['job']], node['scope']
-        with self.lock:
-            held = self.state.setdefault('agents', {}).get(f'{tier}/{scope}')
-        return dict(epoch=scope, tier=tier, id=held and held['id'], turn=len(held['tickets']) + 1 if held else 1)
+    def touched(self, scope):
+        """The epochs a scope is about, and the folder it writes in."""
+        kind, _, name = scope.partition(':')
+        if kind == 'edge':
+            edge = next(e for e in self.manifest['crossings'] if e['id'] == name)
+            return {edge['from'], edge['to']}, {edge['to']}
+        return ({name}, {name}) if kind == 'card' else (set(self.manifest['cards']), {'ROOT'})
+
+    def fill_queue(self):
+        """Every job the compiled rail holds, with what it waits for."""
+        rule, cards = self.book['swarm'], self.manifest['cards']
+        self.queue = SCHEDULER.Queue(SCHEDULER.size(len(cards), rule, self.capacity), rule,
+                                     first=self.state['seats'])
+        lanes = {}
+        for n in self.execution['nodes']:
+            if self.owned(n):
+                lanes.setdefault((n['job'], n['scope']), []).append(n)
+        chain = self.execution['follows']
+        for (job, scope), nodes in lanes.items():
+            nodes_, writes = self.touched(scope)
+            needs = [f"{TIERS[chain[job]]}/{'card:' + c if scope != 'ROOT' else scope}"
+                     for c in nodes_] if job in chain else []
+            self.queue.add(f'{TIERS[job]}/{scope}', nodes_, needs,
+                           writes if job != 'Testgen' else ())
+            if self.done(nodes):
+                self.queue.finish(f'{TIERS[job]}/{scope}')
+
+    def sit(self, node, job=None):
+        """The agent for this step: the one this lane holds, or the one the queue gives now."""
+        tier = TIERS[node['job']]
+        job = job or f"{tier}/{node['scope']}"
+        held = getattr(self.local, 'seat', None)
+        if held is None:
+            seat = self.queue.wait(job)
+            held = self.local.seat = dict(id=seat, job=job, turn=0, wrote=0)
+            with self.lock:
+                self.state['seats'] = max(self.state['seats'], int(seat.rpartition('-')[2]))
+        held['turn'] += 1
+        return dict(id=held['id'], tier=tier, epoch=node['scope'], job=job, turn=held['turn'],
+                    fresh=held['turn'] == 1, effort=self.book['swarm']['effort'][tier])
+
+    def stand(self, done=True):
+        """The agent is free for another job. One whose job is not done never gets it back."""
+        held, self.local.seat = getattr(self.local, 'seat', None), None
+        if held:
+            self.queue.give(held['job'], held['id'], done, held['wrote'] or None)
 
     def same_agent(self, frame, reply, row):
-        tier, scope = frame['agent']['tier'], frame['agent']['epoch']
-        epoch, name = f'{tier}/{scope}', reply.get('agent')
-        require(isinstance(name, str) and name, 'the host did not say which agent did ' + frame['address'])
+        """The host ran this step with the agent it was given; one whose process died started anew."""
+        agent, name = frame['agent'], reply.get('agent')
+        require(name == agent['id'], f"{frame['address']} was given to {agent['id']}, and the host says "
+                f"{name or 'nobody'} did it")
+        why = reply.get('agent_lost')
+        if why:
+            self.queue.lose(name, str(why))
+            self.note(f"{agent['job']}: {name} started again: {why}"[:300])
+        used = reply.get('usage')
         with self.lock:
-            agents = self.state['agents']
-            other = next((e for e, a in agents.items() if e != epoch
-                          and name in [a['id'], *(x['id'] for x in a['lost'])]), None)
-            require(other is None, f'one agent on two epochs: {name} owns {other}, not {epoch}')
-            held = agents.setdefault(epoch, dict(id=name, tickets=[], lost=[]))
-            if held['id'] != name:
-                why = reply.get('agent_lost')
-                require(isinstance(why, str) and why.strip(),
-                        f'a second agent on {epoch}: {name} came back, {held["id"]} owns it')
-                held['lost'].append(dict(id=held['id'], why=why))
-                held['id'] = name
-                self.note(f'{epoch}: its agent was replaced: {why}'[:300])
-            held['tickets'].append(frame['ticket'])
-            row.update(agent=name, epoch=scope, tier=tier)
+            if getattr(self.local, 'seat', None) and isinstance(used, dict):
+                self.local.seat['wrote'] += used.get('output') or 0
+            taken = self.state['agents'].setdefault(agent['job'], [])
+            if name not in taken:
+                taken.append(name)
+            row.update({k: agent[k] for k in ('tier', 'epoch', 'job')}, agent=name)
             self.save()
 
-    def swarm(self):
-        """What the swarm really did, from the start and end of every step an epoch's agent took."""
+    def unfinished(self, address, pieces):
+        """After a cut: whether a fresh agent takes the rest. Yes the first time, and then while each
+        one leaves more finished pieces than the last."""
         with self.lock:
-            agents = copy.deepcopy(self.state.get('agents', {}))
-            rows = [r for r in self.state['ledger'] if r.get('epoch') and r.get('end')]
-        marks = sorted([(r['start'], 1) for r in rows] + [(r['end'], -1) for r in rows])
-        now = peak = 0
-        for _, step in marks:
-            now += step
-            peak = max(peak, now)
-        tiers = [e.split('/')[0] for e in agents]
-        return dict(epochs={t: tiers.count(t) for t in TIERS.values() if t in tiers}, agents=sum(1 + len(a['lost']) for a in agents.values()),
-                    replaced=sum(len(a['lost']) for a in agents.values()), at_once=peak)
+            before = self.state['cut'].get(address)
+            self.state['cut'][address] = pieces
+            self.save()
+        return before is None or pieces > before
 
     def permit(self, actor, op):
         """Refuse, before dispatch, a worker holding any tool its step does not allow.
@@ -895,8 +906,8 @@ class Run:
         held = self.tools(actor, op) if self.tools else None
         require(isinstance(held, (list, tuple, set, frozenset)), 'tools not reported for ' + op)
         allowed = set(self.settings['file_tools'])
-        # An agent that owns an epoch keeps one set of tools from its first step to its last.
-        if op in self.settings['shell_operators'] or op in OWNED:
+        # An agent keeps one set of tools from its first step to its last.
+        if op in self.settings['shell_operators'] or op in SEATED_TOOLS:
             allowed |= set(self.settings['shell_tools'])
         declared = self.binding.get(op, {}).get('tools')
         if declared is not None:
@@ -1057,8 +1068,7 @@ class Run:
                         state['tool'] = now    # nor does a queued test run use up its deadline
                 self.watch(row, state, saved, limit, deadline)
                 if state['tool'] is not None:
-                    if (deadline or limit) is not None \
-                            and now - state['tool'] > self.window(True, limit, deadline, default):
+                    if deadline is not None and now - state['tool'] > deadline:
                         raise Uncertain('stalled: deadline passed in ' + op)
                 elif limit is not None and now - state['last'] > limit:
                     raise Uncertain('stalled: no tokens from ' + op)
@@ -1131,9 +1141,6 @@ class Run:
         if read:
             read.again = True
 
-    def floor(self):
-        return min(self.settings['swarm_floor'] or self.capacity, self.capacity)
-
     def grow(self):
         """One more slot after a clean return: at once while steps wait for one, until a
         provider limit; after that, only after a clean return for every slot in use."""
@@ -1146,23 +1153,23 @@ class Run:
             if not due or self.limit >= self.capacity:
                 return
             self.alone = False
-            below = self.limit < self.floor()
             self.limit, self.clean = self.limit + 1, 0
-            back = below and self.limit >= self.floor()
+            back = self.limited and self.limit == self.capacity
             self.slots.notify_all()
+        self.queue.narrow(self.limit)
         if back:
-            self.note(f'swarm back to {self.floor()} after the provider limit')
+            self.note('the whole swarm is back after the provider limit')
 
     def shrink(self):
         with self.slots:
             self.limit, self.clean, self.limited = max(1, self.limit // 2), 0, True
-            below, width = self.limit < self.floor(), self.limit
-        if below:
-            self.note(f'provider limit: swarm below {self.floor()}, at {width}')
+            width = self.limit
+        self.queue.narrow(width)
+        self.note(f'provider limit: {width} at once')
 
     def send(self, actor, op, request, row):
         """Queue for a slot; retry the same ticket only when nothing was sent."""
-        retries = 0
+        pause = 1
         while True:
             with self.slots:
                 self.waiting += 1
@@ -1184,9 +1191,9 @@ class Run:
                 if error.sent:
                     raise Uncertain('provider limit after send: ' + op) from None
                 self.refused(request)
-                require(retries < self.settings['provider_retry_limit'],
-                        'provider limit: retries spent on ' + op)
-                retries, delay = retries + 1, error.retry_after
+                # The provider says when; where it does not, wait twice as long each time.
+                delay = error.retry_after or pause
+                pause *= 2
             else:
                 self.grow()
                 return reply
@@ -1326,13 +1333,6 @@ class Run:
                 request['parallax'] = self.review_parallax(frame)
             finally:
                 receipting(self, self._receipt_parallax, x, frame)
-        size = len(json.dumps({k: v for k, v in request.items() if not callable(v)},
-                              sort_keys=True).encode())
-        if size > self.settings['frame_limit_bytes']:
-            judge('IN.size', 'FAIL', f'{size} bytes')
-        require(size <= self.settings['frame_limit_bytes'],
-                f'oversize handoff: {op} {phase} frame is {size} bytes')
-        judge('IN.size', 'PASS')
         try:
             self.permit(actor, op)
         except Hold as error:
@@ -1370,7 +1370,7 @@ class Run:
         judge('IN.pins', 'PASS')      # verified when the run was bound, scripts by key since
         told = receipting(self, lambda ledger: ledger.book.reply_contract(op, frame, phase))
         if told:
-            request['reply_contract'] = told      # after the size measure, so limits are unchanged
+            request['reply_contract'] = told
             judge('IN.told', 'PASS')
         receipting(self, self._receipt_refs, x, 'request', request)
         try:
@@ -1422,8 +1422,7 @@ class Run:
         return list(dict.fromkeys(name for name, _ in self.slice_for(scope)['lines']))
 
     def cases(self, node, result):
-        """Load the English suite, cap it, and hand on a reference. An overrun is not retried.
-        On the second pass only the sentences that were turned back are replaced."""
+        """Load the English suite and hand on a reference. On the second pass only the sentences that were turned back are replaced."""
         row = self.record(result['value']) if self.record and isinstance(result['value'], str) else None
         require(isinstance(row, dict) and isinstance(row.get('bytes'), bytes)
                 and hashlib.sha256(row['bytes']).hexdigest() == row.get('sha256'),
@@ -1434,13 +1433,13 @@ class Run:
             if self.turned(node['address']):
                 before = self.read(self.state['case_lists'][scope])
                 tree = tool['second'](before['tree'], tree, self.turned(node['address']))
-            found = tool['bounded'](tree, self.settings['case_limit'], self.settings['case_bytes'])
+            found = tool['checked'](tree)
+            require(any(True for _ in tool['leaves'](found)), 'no sentence in the suite')
         except (ValueError, TypeError, AttributeError) as error:
             raise Hold(f'unreadable case list: {error}') from error
-        reference = self.put(node['address'] + '/cases', found)
+        reference = self.put(node['address'] + '/cases', dict(tree=found))
         with self.lock:
-            self.state['case_lists'][scope] = dict(reference, leaves=found['leaves'],
-                                                   truncated=found['truncated'])
+            self.state['case_lists'][scope] = reference
         return reference
 
     def english(self, scope):
@@ -1449,7 +1448,6 @@ class Run:
             ref = self.state['case_lists'].get(scope)
         require(ref, 'missing English suite for ' + scope)
         return self.testgen()['suite'](self.read(ref)['tree'], scope, ref['sha256'],
-                                       self.settings['case_limit'], self.settings['case_bytes'],
                                        self.spec_lines(scope))
 
     def turned(self, address):
@@ -1458,6 +1456,7 @@ class Run:
             return dict(self.state.setdefault('turned_back', {}).get(address) or {})
 
     def perform(self, node, run, revision, context, inputs):
+        node = dict(node)
         key = run + '/' + node['address']
         with self.lock:
             attempt = self.state['attempts'].get(key, 0) + 1
@@ -1474,7 +1473,7 @@ class Run:
         if self.packets:
             frame['slice'] = self.slice_for(node['scope'])
         script = self.book['operators'].get(node['operator'], {}).get('script')
-        again = self.turned(node['address'])
+        again = node.pop('mend', None) or self.turned(node['address'])
         if again:
             frame['turned_back'] = again
         central = self.code_first and node['operator'] == 'horus.run_suite' \
@@ -1483,8 +1482,6 @@ class Run:
             script = 'report.py'
         if self.code_first and node['operator'] in MECHANICAL:
             frame['mechanical'] = True
-        if central and (self.directory/'audits').is_dir():
-            frame['rulings'] = str(self.directory/'audits')     # report.py --rulings
         if node['operator'] in WRITERS + EDITORS:
             frame['report_files'] = FILES
         if script:
@@ -1493,15 +1490,9 @@ class Run:
             frame['script'] = dict(key=reference, path=str(path))
         self.local.address = node['address']
         if enumerating:
-            frame.update(case_limit=self.settings['case_limit'],
-                         case_bytes=self.settings['case_bytes'],
-                         spec_lines=self.spec_lines(node['scope']))
-        elif getattr(self.local, 'reads', None):
-            frame['producers'] = dict(self.local.reads)
+            frame['spec_lines'] = self.spec_lines(node['scope'])
         if node.get('gate'):
             frame['read_only'] = READ_ONLY
-        if node['operator'] == 'megistus.gate_repair':
-            frame['repair_only'] = REPAIR
         if not enumerating:
             # Some pinned procedures (Ada, Janus) still call Hecate themselves.
             frame['no_enumeration'] = NO_ENUMERATION
@@ -1510,7 +1501,8 @@ class Run:
             marks = tool['words'](english)
             frame['sentences'] = [dict({k: s[k] for k in tool['FIELDS'] if s.get(k)}, number=number)
                                   for number, s in english['sentences'].items()
-                                  if tool['admitted'](marks[number])]
+                                  if tool['admitted'](marks[number])
+                                  and (not node.get('part') or number in {m['number'] for m in again.values()})]
         if node['operator'] == 'horus.run_suite':
             tested = self.tested(node['scope'])
             self.testgen_current('ROOT' if tested == 'ROOT' else 'card:' + tested)
@@ -1530,6 +1522,7 @@ class Run:
                 advisories = list(self.state['advisories'])
             frame.update(report=True,
                          suites={n: self.put(n + '/frozen_tests', t) for n, t in suites.items()},
+                         changes=copy.deepcopy(self.state['changes']),
                          born={n: self.state['born']['ROOT' if n == 'ROOT' else 'card:' + n]['path']
                                for n in names},      # report.py's plan names it for each feature
                          advisories=self.put(node['address'] + '/advisories', advisories))
@@ -1566,9 +1559,12 @@ class Run:
 
         frame['read_instruction'] = read_instruction
         if self.owned(node):
-            frame['agent'] = self.epoch_agent(node)
+            agent = frame['agent'] = self.sit(node, node.get('task'))
+            frame['overflow'] = lambda written: self.queue.overflows(agent['job'], written)
+        self.local.ticket = frame['ticket']
         judged = self.judged(frame) if node.get('gate') else None
         before = self.judged_files(frame) if node.get('gate') else None
+        kept = {p: Path(p).read_bytes() for p, sha in (before or {}).items() if sha}
         result = self.invoke(node['recipient'], node['operator'], frame, 'execute')
         ledger = getattr(self, 'receipts', None)
         x = ledger and ledger.of(frame['ticket'], 'execute')
@@ -1587,12 +1583,16 @@ class Run:
             result = dict(result, edited=bool(result.get('edited') or result.get('changed'))
                           or bool(tampered) or self.judged(frame) != judged, tampered=tampered)
             frame['judged_files'] = (before, after)
+            for p in kept:                      # a judge changes nothing: its edits are put back
+                if after[p] != before[p]:
+                    Path(p).write_bytes(kept[p])
             if result['edited']:
                 judge('G.readonly', 'FAIL', 'the judged files changed')
             else:
                 judge('G.readonly', 'PASS')
         require(result.get('output') == node['output'] and 'value' in result, 'wrong output')
         del frame['read_instruction']
+        frame.pop('overflow', None)
         require(len(observed)==1, 'recipient skipped instruction')
         if enumerating:
             result = dict(result, value=self.cases(node, result))
@@ -1614,15 +1614,18 @@ class Run:
         frame.update(selection=selection, observation=observed[0])
         frame['result'] = result
         if central:
-            try:
-                self.judge_report(frame, result)  # a red report holds here: no decision to take
-            except Hold:
-                self.record_refusal(frame, result)
-                raise
-        if node['operator'] == 'megistus.gate_repair' or (
-                node.get('gate') and (result.get('edited') or self.failed(frame, result))):
-            # A failed gate has one route and a repair is judged by the next gate: no decision to take.
-            review = dict(ticket=ticket, decision='accept', by_rule=True, evidence='rule: gate route')
+            if not node.get('only'):
+                try:
+                    self.judge_report(frame, result)  # a red report goes to Healing: no decision to take
+                except Hold as error:
+                    self.record_refusal(frame, result)
+                    if isinstance(error, Fault):
+                        self.retire(frame, result, 'to healing')
+                    raise
+        if (node.get('job') == 'Healing' or node.get('only') or result.get('overflow')
+                or node.get('gate') and (result.get('edited') or self.failed(frame, result))):
+            # A failed gate and a heal have one route, and the next test run judges both.
+            review = dict(ticket=ticket, decision='accept', by_rule=True, evidence='rule: tried by the next run')
         elif clean and self.passes(frame, result):
             review = dict(ticket=ticket, decision='accept', by_rule=True,
                           evidence='rule: guards passed')
@@ -1657,21 +1660,17 @@ class Run:
         return self.snapshot({k: v for k, v in frame.items() if not callable(v)})
 
     def failed(self, frame, result):
-        """Judgments not passed. A carried one the fresh gate calls unaffected stays passed."""
-        carried = frame.get('carried') or ()
-        return [k for k in self.guards['megistus'] if result.get(k) != 'PASS'
-                and not (result.get(k) == 'UNAFFECTED' and k in carried)]
+        """Judgments not passed."""
+        return [k for k in self.guards['megistus'] if result.get(k) != 'PASS']
 
     def passes(self, frame, result):
         """A current passing expected return: no counterexample, stall or finding."""
         if result.get('counterexample') or result.get('stall'):
             return False
-        if frame['operator'] == 'ariadne.audit' and (result.get('findings') or 'child' in frame):
+        if frame['operator'] == 'ariadne.audit' and result.get('findings'):
             return False
         try:
             self.accept(frame, result)
-        except Stale:
-            raise
         except Hold:
             return False
         return True
@@ -1692,51 +1691,6 @@ class Run:
                 f'{kind} record does not back this {gate or "claim"}')
         return body
 
-    def revision(self, card):
-        return self.state['current'].get(card, self.manifest['authority'])
-
-    def upstream(self, cards):
-        """Every transitive producer of these cards along the declared crossings."""
-        found, queue = set(), list(cards)
-        while queue:
-            card = queue.pop()
-            for e in self.manifest['crossings']:
-                if e['to'] == card and e['from'] not in found:
-                    found.add(e['from'])
-                    queue.append(e['from'])
-        return found
-
-    def reading(self, job, scope, nodes):
-        """The feature revisions a lane is computed from. Admission and test design read none."""
-        if job == next(iter(self.execution['after'])) or any(
-                n['operator'] == 'megistus.root_integration_testgen' for n in nodes):
-            return {}
-        kind, _, name = scope.partition(':')
-        if kind == 'card':
-            cards = self.upstream([name]) - {name}
-        elif kind == 'edge':
-            edge = self.entry(scope)['crossing']
-            cards = {edge['from'], edge['to']} | self.upstream([edge['from'], edge['to']])
-        else:
-            cards = set(self.manifest['cards'])
-        return {c: self.revision(c) for c in sorted(cards)}
-
-    def outdated(self, reads):
-        return any(self.revision(card) != seen for card, seen in reads.items())
-
-    def invalidate(self, caller):
-        """Drop every result computed from a replaced revision, except the suspended caller's."""
-        with self.lock:
-            stale = [key for key, reads in self.state['reads'].items()
-                     if key != caller and self.outdated(reads)]
-            # A job's settle receipt goes with any lane it covered. Its findings stay.
-            stale += [cut for cut in {key.split('/')[0] + '/CUT' for key in stale} if cut != caller]
-            for key in stale:
-                self.discard(key)
-            if stale and str(caller).endswith('/CUT'):
-                self.local.again = True
-            self.save()
-
     def discard(self, key):
         with self.lock:
             dropped = [a for a in self.state['accepted'] if a.rsplit('/', 1)[0] == key]
@@ -1745,9 +1699,10 @@ class Run:
             if dropped:
                 self.state['jobs'].pop(key.split('/')[0], None)
             self.state['saved'].pop(key, None)
-            self.state['reads'].pop(key, None)
-            for address in [a for a in self.state.get('turned_back', {}) if a.rsplit('/', 1)[0] == key]:
-                del self.state['turned_back'][address]     # a lane run afresh has both passes again
+            for held in ('turned_back', 'cut'):             # a lane run afresh has both passes again
+                for address in [a for a in self.state.get(held, {}) if a.rsplit('/', 1)[0] == key]:
+                    del self.state[held][address]
+            self.state['second_pass'] = [a for a in self.state['second_pass'] if a.rsplit('/', 1)[0] != key]
 
     def tested(self, scope):
         kind, _, name = scope.partition(':')
@@ -1759,7 +1714,8 @@ class Run:
 
     def testgen_gate(self, node, before, run, revision, outputs):
         """horus.born, done by Horus itself. After Hecate it reads the sentences, after Megistus the
-        tests. Returns (result, again): `again` sends the lane back to the writer once."""
+        tests. Returns (result, again): `again` sends the lane back to the writer, once for what was
+        turned back, and after a cut for what is missing."""
         scope, tool = node['scope'], self.testgen()
         writer, english = before['operator'], self.english(scope)
         words = tool['words'](english)
@@ -1767,7 +1723,8 @@ class Run:
         with self.lock:
             key = run + '/' + node['address']
             frame['attempt'] = self.state['attempts'][key] = self.state['attempts'].get(key, 0) + 1
-        first = not self.turned(before['address'])
+        first = before['address'] not in self.state['second_pass']
+        cut = outputs[before['address']].get('overflow')
         x = receipting(self, lambda ledger: self._receipt_rule(
             ledger, f"{frame['ticket']}/execute", ['R.run', 'born.marks'], frame, 'execute', 'horus',
             frame['ticket']))
@@ -1779,18 +1736,25 @@ class Run:
                 back = {n: dict({k: s[k] for k in tool['FIELDS'] if s.get(k)}, number=n,
                                 why=words[n]['why'])
                         for n, s in english['sentences'].items() if not tool['admitted'](words[n])}
-                require(len(back) < len(words) or first, 'no sentence was admitted for ' + scope)
+                again = bool(back) and first
+                require(again or len(back) < len(words), 'no sentence was admitted for ' + scope)
                 body = dict(kind='sentences', scope=scope, suite=english['source'], marks=words)
             else:
                 body, back = self.read_tests(scope, writer, english, words, frame)
-                require(body['marks'] and any(m['verdict'] == 'ADMITTED' for m in body['marks'])
-                        or first, 'no test was admitted for ' + scope)
+                again = bool(back) and (self.unfinished(before['address'], sum(
+                    m['verdict'] == 'ADMITTED' for m in body['marks'])) if cut else first)
+                require(again or any(m['verdict'] == 'ADMITTED' for m in body['marks']),
+                        'no test was admitted for ' + scope)
         except Hold as error:
             receipting(self, RECEIPTS.Ledger.judge, x, 'born.marks', 'FAIL', str(error))
             receipting(self, RECEIPTS.Ledger.close, x)
             raise
-        again = bool(back) and first
+        # What a cut agent did not come to is work left over, not a second pass.
+        if cut:
+            self.stand(done=False)
         with self.lock:
+            if again and not cut:
+                self.state['second_pass'].append(before['address'])
             if again:
                 self.state['turned_back'][before['address']] = back
             else:
@@ -1802,7 +1766,7 @@ class Run:
             self.keep_tests(scope, writer, body, frame, outputs[before['address']]['value'])
         why = f"{len(back)} turned back: {', '.join(sorted(back)[:6])}" if back else None
         receipting(self, RECEIPTS.Ledger.judge, x, 'born.marks', 'FAIL' if back else 'PASS', why)
-        self.record_step(frame, result, status='rejected' if again else 'settled')
+        self.record_step(frame, result, status='unfinished' if again and cut else 'rejected' if again else 'settled')
         receipting(self, RECEIPTS.Ledger.close, x)
         with self.lock:
             self.state['history'].append([run, node['address'], frame['ticket'],
@@ -1821,7 +1785,6 @@ class Run:
                     files.remove(gone)                  # the writer dropped it on its second pass
                     del self.state['owned'][gone]
             owners = {p: dict(self.state['owned'][p]) for p in files}
-        require(files, 'the test writer left no file for ' + scope)
         require(all(self.file_sha(p) == o['sha'] for p, o in owners.items()),
                 'TestGen file changed after the writer returned')
         try:
@@ -1923,8 +1886,41 @@ class Run:
             'settle needs a findings list')
         require(found or result.get('no_material_defect') is True,
                 'no findings and no explicit "no material defect"')
-        require(not result.get('grant'), 'settle cannot grant a repair')
         return found
+
+    def find(self, name, owner, said):
+        """Keep a finding open until Healing has taken it."""
+        with self.lock:
+            self.state['findings'][name] = dict(owner=owner, status='open', said=said)
+
+    def ruling(self, result):
+        """Ariadne's answer on what no test or healer settled: a cause, an owner and why."""
+        causes = self.auditor_script()['CLASSES']
+        require(result.get('cause') in causes, 'the ruling names no known cause: ' + str(result.get('cause')))
+        owner = str(result.get('owner'))
+        scope = next((k for k in ('card:' + owner, 'edge:' + owner)
+                      if owner in (self.manifest['cards'] if k[0] == 'c' else
+                                   [e['id'] for e in self.manifest['crossings']])), None)
+        require(scope or owner == 'ROOT' and result['cause'] == 'Evidence Defect'
+                or result['cause'].startswith('Spec Hole'),
+                'the ruling names no epoch or handoff of this run: ' + owner)
+        require(result.get('why'), 'the ruling says no reason')
+        return dict({k: result.get(k) for k in ('cause', 'owner', 'why', 'gap', 'test')},
+                    node=self.function_named(result.get('node'), scope), scope=scope)
+
+    def function_named(self, node, scope):
+        """`file::function` if that epoch has it, so that the same cause always reads the same."""
+        file, _, name = str(node or '').partition('::')
+        name = re.match(r'[\w$.]*', name)[0].rpartition('.')[2]
+        if scope and name:
+            with self.lock:
+                paths = [p for p, o in self.state['owned'].items()
+                         if o['scope'] and self.touched(o['scope'])[1] == self.touched(scope)[1]]
+            for p in paths:
+                if p.endswith('/' + file.lstrip('/')) and re.search(
+                        rf'(?<![\w$]){re.escape(name)}(?![\w$])', Path(p).read_text(errors='replace')):
+                    return f'{Path(p).name}::{name}'
+        return None
 
     def open_findings(self):
         return sorted(k for k, v in self.state['findings'].items() if v['status'] == 'open')
@@ -1932,16 +1928,13 @@ class Run:
     def accept(self, frame, result):
         op = frame['operator']
         require(result.get('current') is True, 'stale receipt')
-        kind, _, card = frame.get('scope', '').partition(':')
-        if kind == 'card' and frame['revision'] != self.revision(card):
-            raise Stale('revision replaced during ' + frame['address'])
         if frame.get('gate'):
             require(result.get('claim') == frame['address'] and
                     not self.failed(frame, result) and not result.get('edited'),
                     'unqualified crossing: ' + (', '.join(self.failed(frame, result)) or 'wrong claim'))
             records = result.get('records') or {}
             for k in self.guards['megistus']:
-                if result.get(k) == 'PASS':    # a carried one was checked when it passed
+                if result.get(k) == 'PASS':
                     self.receipt(records.get(k), frame, 'gate', k)
         if self.produces(op):
             require(result.get('actor'), 'unnamed producer')
@@ -1952,60 +1945,39 @@ class Run:
             witness = self.receipt(result['independent_witness'], frame, 'witness')
             require(self.state['producers'] and witness['actor'] not in self.state['producers'],
                     'examiner is not independent of the producer')
-        if op == 'ariadne.audit' and 'child' not in frame:
-            self.reported(result)
+        if op == 'ariadne.audit':
+            self.ruling(result) if frame.get('survivor') else self.reported(result)
         if op == 'horus.deliver':
             require(not self.open_findings(),
                     'unanswered finding: ' + ', '.join(self.open_findings()))
             require(result.get('recipient_effect'), 'missing delivery effect')
             self.receipt(result['recipient_effect'], frame, 'effect')
-        if op != 'horus.flash':
-            require(result.get('revision') == frame['revision'], 'stale effect')
+        require(result.get('revision') == frame['revision'], 'stale effect')
 
     def produces(self, op):
         """Who wrote the product; a judge, runner or examiner must be someone else."""
         return op in PRODUCERS or (self.code_first and op == 'megistus.lower_code')
 
     def retire(self, frame, result, action):
-        if action != 'gate repair':       # a repair is recorded after it retires
-            receipting(self, RECEIPTS.Ledger.close_ticket, frame['ticket'])
+        receipting(self, RECEIPTS.Ledger.close_ticket, frame['ticket'])
         with self.lock:
-            del self.state['active'][frame['ticket']]
+            self.state['active'].pop(frame['ticket'], None)
             self.state['history'].append([frame['run'],frame['address'],frame['ticket'],
                                           action,result['evidence']])
             self.save()
 
-    def retry(self, address, key, revisions, result, counterexample):
-        """Refuse a repeat already tried. Premise wording is not part of the key."""
-        raw = json.dumps(timeless([address, revisions, result.get('value'), result.get('evidence'),
-                                   counterexample]), sort_keys=True)
-        digest = hashlib.sha256(raw.encode()).hexdigest()
+    def retry(self, node, run):
+        """A position is asked again on the same files once: an answer that cannot be used says
+        nothing about them. After that something it reads has to change first."""
+        key = run + '/' + node['address']
         with self.lock:
+            read = sorted((p, o['sha']) for p, o in self.state['owned'].items()
+                          if not o['step'].startswith(key + '#'))
+            digest = hashlib.sha256(json.dumps(read).encode()).hexdigest()
             tried = self.state['retry'].setdefault(key, [])
-            require(digest not in tried, 'spent route: unchanged evidence')
-            require(len(tried) + 2 <= self.settings['attempt_limit'], 'attempt limit reached')
+            require(digest not in tried, 'spent route: nothing it reads has changed since it was last asked')
             tried.append(digest)
             self.save()
-
-    def await_frozen(self, owner):
-        """A repair runs the owner's frozen tests. Wait while the owner's lane can still make them."""
-        lanes = {f'{job}/card:{owner}' for job in self.execution['follows'].values()}
-        mine = getattr(self.local, 'lane', None)
-        with self.lock:
-            self.awaiting.add(mine)
-        try:
-            while True:
-                with self.lock:
-                    if owner in self.state['frozen']:
-                        return
-                    # Running, and not itself waiting here: two lanes never wait on each other.
-                    require(any(k in self.claimed and k not in self.state['deferred']
-                                and k not in self.awaiting for k in lanes),
-                            'owner cannot freeze its tests: ' + owner)
-                time.sleep(0.05)
-        finally:
-            with self.lock:
-                self.awaiting.discard(mine)
 
     def auditor_script(self):
         path = self.scripts/'audit.py'
@@ -2026,7 +1998,7 @@ class Run:
             for lane in lanes:
                 name = lane.rpartition(':')[2]
                 self.state.setdefault('rulings', {})[lane] = dict(
-                    kept, current=self.revision(name), marks=self.marks(name))
+                    kept, marks=self.marks(name))
             if record.get('recipient'):
                 self.state.setdefault('mail', []).append(dict(
                     to=record['recipient'], subject=lanes[0], also=lanes[1:],
@@ -2056,10 +2028,12 @@ class Run:
             ruling = self.state['rulings'][lane]
             ruling.update(repair_allowed=bool(repair), open=[] if repair else ruling['open'],
                           hold=None if repair else ruling.get('hold'), live=False,
-                          current=self.revision(lane.rpartition(':')[2]), decided=str(why))
+                          decided=str(why))
             book = self.state.get('backup', {}).get(lane)
-            if repair and book and book['aside']:
-                book.update(aside=None, tries=self.backup_script().TRIES - 1)    # one more
+            if repair:
+                self.state['healing'].update(tried=[], ruled=[], held={})
+                if book:
+                    book['aside'] = None
             self.note(f"owner: {lane}: repair {'allowed' if repair else 'refused'}: {why}")
             self.save()
         if audit:
@@ -2085,7 +2059,7 @@ class Run:
                 del rulings[lane]
                 self.note(f'ariadne: hold on {lane} lifted: its specification or tests changed')
         if rulings:
-            why = self.auditor_script()['barred'](rulings, card, self.revision(card))
+            why = self.auditor_script()['barred'](rulings, card)
             require(not why, why)
 
     def backup_script(self):
@@ -2094,21 +2068,20 @@ class Run:
     def book_of(self, lane):
         return self.state.setdefault('backup', {}).setdefault(lane, self.backup_script().new())
 
-    def count_tries(self):
-        """A rerun is a try when a ruling or an edit it asked for is what reruns the lane."""
+    def carried_out(self):
+        """Mark each ruling whose action, a repair or an edit, is what reruns its lane."""
         for lane, book in (self.state.get('backup') or {}).items():
             name = lane.rpartition(':')[2]
             moved = lambda was: any(a is not None and a != b
                                     for a, b in zip(was or [], self.marks(name)))
             if book['aside'] and moved(book['aside']['marks']):
-                book.update(aside=None, tries=0, ruled=None)
+                book.update(aside=None, ruled=None)
                 self.state.get('rulings', {}).pop(lane, None)
             ruled, ruling = book['ruled'], (self.state.get('rulings') or {}).get(lane)
             if not ruled or ruled['acted'] or lane not in self.state['deferred']:
                 continue
             if moved(ruled['marks']) or (ruling or {}).get('repair_allowed') is True:
                 ruled['acted'] = True
-                book['tries'] += 1
 
     def red_again(self, lane):
         """The flash check: the lane stopped again after the retry that was meant to clear it."""
@@ -2138,11 +2111,11 @@ class Run:
             repair_allowed=False, open=['Class'], next_action='owner decides', recipient='owner',
             missing=[why], quoted=None, refused=[], dependent_claims_to_reopen=[], live=False,
             hold=dict(reason=why, lifts='an owner decision, or an edited specification or test'),
-            current=self.revision(name), marks=self.marks(name))
+            marks=self.marks(name))
         self.state.setdefault('mail', []).append(dict(
             to='owner', subject=lane, also=[], action='owner decides', missing=[why], quoted=None,
             refused=book['refuted'], reopen=[]))
-        self.note(f"set aside: {lane} after {book['tries']} tries: {why}")
+        self.note(f'set aside: {lane}: {why}')
         self.save()
 
     def loom_rung(self, lane, audit, spec_gaps):
@@ -2160,13 +2133,10 @@ class Run:
             why = 'code may not repair this failure: ' + found['node']
         elif claim in book['refuted']:
             why = 'this step was already rerun and the lane stayed red: ' + found['node']
-        elif book['tries'] >= backup.TRIES:
-            why = f'{backup.TRIES} tries used'
         elif not self.rerun_from(lane, audit['address_of'](found['node']), audit):
             why = 'the named step is not one of this lane\'s own: ' + found['node']
         else:
             self.state.get('rulings', {}).pop(lane, None)
-            book['tries'] += 1
             book['ruled'] = dict(claim=claim, marks=self.marks(lane.rpartition(':')[2]),
                                  seq=self.state['deferred'][lane].get('seq', 0), acted=True)
             self.note(f"loom check: {lane}: rerun from {found['node']} on the next resume")
@@ -2213,7 +2183,6 @@ class Run:
                 self.note(f'ariadne could not audit {lanes[0]}: {type(error).__name__}: {error}')
 
     def one_stall(self, name, lanes, audit, hashing):
-        backup = self.backup_script()
         lanes = [a for a in lanes if not self.book_of(a)['aside']]
         if not lanes:
             return
@@ -2267,11 +2236,10 @@ class Run:
             receipting(self, RECEIPTS.Ledger.judge, x, 'R.bound', 'PASS' if bound else 'FAIL',
                        None if bound else 'the answer is not in the reply envelope')
             return reply['value'] if bound else reply
-        ask = backup.bounded(heard, self.settings['silent_seconds'])
-        record, failed = None, None
-        for attempt in (1, 2):              # the second is one retry with a fresh worker
+        record, failed, said = None, None, set()
+        while True:                         # an answer that cannot be used, until the reason repeats
             try:
-                record = audit['audit'](dict(asked), ask, hashing)
+                record = audit['audit'](dict(asked), heard, hashing)
                 failed = record and record.get('unusable')
             except Exception as error:
                 failed = f'{type(error).__name__}: {error}'
@@ -2282,9 +2250,9 @@ class Run:
             if not failed:
                 break
             self.note(f'ariadne gave no usable answer on {lanes[0]}: {failed}')
-            if attempt == 1:
-                for lane in lanes:
-                    self.book_of(lane)['tries'] += 1
+            if str(failed) in said:
+                break
+            said.add(str(failed))
         if failed:
             if record:
                 audit['publish'](record, self.directory)    # kept as the trail, never acted on
@@ -2305,90 +2273,6 @@ class Run:
                     marks=self.marks(lane.rpartition(':')[2]), seq=held.get('seq', 0))
         self.save()
 
-    def heal(self, parent, request):
-        self.await_frozen(request['owner'])
-        with self.lock:
-            self.may_repair(request['owner'])
-            done = self.state['repairs'].get(request['owner'], 0)
-            require(done < self.settings['repair_limit'],
-                    'repair limit reached: ' + str(request['owner']))
-            self.state['repairs'][request['owner']] = done + 1
-        caller = {k:parent[k] for k in ('identity','ticket','attempt','address','operator')}
-        # Every repair starts from, and updates, the owner's current revision.
-        owner, original = request['owner'], self.revision(request['owner'])
-        child = dict(run=uuid4().hex, caller=caller, owner=owner,
-                     original_revision=original, readers=request['readers'],
-                     ruled=[lane for lane, r in (self.state.get('rulings') or {}).items()
-                            if lane.rpartition(':')[2] == owner])
-        program = self.compile(dict(self.manifest, healing=dict(
-            child, caller=dict(caller, identity=self.compiled_identity))))
-        with self.lock:
-            self.state['children'][child['run']] = child
-            self.save()
-        context = dict(caller=caller, fault=parent['result'], child=child)
-        outputs = self.lane(program['nodes'], child['run'], original, context)
-        end = program['nodes'][-1]
-        ret = outputs[end['address']]
-        require(end['resume']['consumed_ticket'] == caller['ticket'] and
-                end['resume']['address'] == caller['address'] and
-                ret.get('caller_ticket') == caller['ticket'] and
-                ret.get('healing_run') == child['run'], 'wrong healing return')
-        with self.lock:
-            if self.revision(owner) != original:
-                raise Stale('another repair landed first: ' + owner)
-            self.state['children'][child['run']]['returned'] = ret['evidence']
-            self.state['current'][owner] = ret['revision']
-            for node in program['nodes']:
-                if node['operator'] == 'horus.flash':
-                    # Readers are handed the repair itself, not only its revision number.
-                    self.state['healed'][owner] = self.put('repair/' + owner,
-                                                           outputs[node['address']])
-            self.save()
-        key, reads = getattr(self.local, 'lane', None), getattr(self.local, 'reads', None)
-        self.invalidate(key)
-        if reads is not None:
-            # The suspended caller resumes on the repaired revisions.
-            reads.update({card: self.revision(card) for card in reads})
-            self.state['reads'][key] = dict(reads)
-        return ret
-
-    def gate_record(self, run, node):
-        with self.lock:
-            return self.state.setdefault('gate_repairs', {}).setdefault(
-                run + '/' + node['address'], dict(rounds=0, seen=[], open=None))
-
-    def keep_failure(self, record, node, frame, result):
-        """Store a failed or void verdict with its notes, so it survives a stop."""
-        failed, carried = [], dict((record['open'] or {}).get('carried') or {})
-        notes = result.get('notes')
-        self.record_step(frame, result, status='failed', judged=frame.get('judged_files'))
-        if result.get('tampered'):
-            # The defect goes to the file's owner: repaired by someone other than the judge.
-            carried, failed = {}, ['read-only']
-            notes = ('a gate changed, or found changed, files it only judges; restore them: '
-                     + json.dumps(result['tampered']))
-        elif result.get('edited'):
-            carried = {}                        # a judge that edited proves nothing
-        else:
-            failed = self.failed(frame, result)
-            for k in self.guards['megistus']:
-                if k in failed:
-                    carried.pop(k, None)
-                elif result.get(k) == 'PASS':
-                    reference = (result.get('records') or {}).get(k)
-                    try:
-                        self.receipt(reference, frame, 'gate', k)
-                        carried[k] = reference
-                    except Hold:
-                        failed.append(k)        # a pass with no record behind it
-        with self.lock:
-            record['open'] = dict(failed=failed, carried=carried, edited=bool(result.get('edited')),
-                                  notes=notes, judge=result.get('actor'),
-                                  gaps=result.get('spec_gaps') or [])
-            self.state['gate_failures'].append(dict(address=node['address'], gates=failed,
-                                                    edited=bool(result.get('edited'))))
-            self.save()
-
     def spec_gaps(self, node, found):
         """Keep what only the specification can settle, for the owner. Returns its judgments."""
         named = set()
@@ -2402,89 +2286,6 @@ class Run:
                         gaps.append(row)
         return named
 
-    def gate_route(self, node, run, revision, context, inputs, frame, result):
-        """A failed gate: a repair by someone other than the judge, then a fresh report-only gate.
-
-        Returns the gate that passed. At the cap the lane is set aside with its open notes.
-        """
-        record = self.gate_record(run, node)
-        record['final'] = node.get('gate') == 'root'
-        limit = 0 if self.code_first and node.get('gate') == 'root' else \
-            self.settings['gate_repair_limit']
-        if result is not None:
-            self.fail_gate(record, node, frame, result)
-        fix = dict({k: v for k, v in node.items() if k not in ('gate', 'restart')},
-                   operator='megistus.gate_repair', output='gate_repair',
-                   address=node['address'] + '/repair')
-        changed = None
-        while True:
-            state = record['open']
-            gaps = self.spec_gaps(node, state['gaps'])
-            # On resume a set-aside gate is looked at once more, as it stands: no repair.
-            again_only = record.pop('recheck', False)
-            wanted = [] if again_only else [k for k in state['failed'] if k not in gaps]
-            require(again_only or not state['failed'] or wanted,
-                    'set aside: specification gap for the owner: ' + str(state['gaps'])[:600])
-            if not again_only and record['rounds'] >= limit \
-                    and frame is not None:
-                # Ada sees what is being set aside. No decision of hers can pass a failed gate.
-                self.invoke('lovelace', 'ada.checkpoint', frame, 'review')
-                self.retire(frame, result, 'set aside')
-            require(again_only or record['rounds'] < limit,
-                    f"set aside: {node['address']} still fails {', '.join(state['failed']) or 'read-only'}"
-                    f" after {record['rounds']} repairs; open notes: {str(state['notes'])[:600]}")
-            with self.lock:
-                record['rounds'] += not again_only
-                self.save()
-            if wanted:
-                self.may_repair(self.tested(node['scope']))
-                # A voided verdict (the judge edited) needs no repair, only an honest gate.
-                why = dict(judgments=wanted, notes=state['notes'], judge=state['judge'])
-                made, reply, _ = self.perform(fix, run, revision, dict(context, gate_failure=why), inputs)
-                self.retire(made, reply, 'gate repair')
-                self.spec_gaps(node, reply.get('spec_gaps') or [])
-                if (reply.get('current') is not True or not reply.get('actor')
-                        or reply['actor'] == state['judge'] or reply.get('stall')):
-                    self.note(f"{node['address']}: repair refused (not current, unnamed or by the judge)")
-                    continue
-                after = self.judged(dict(made, gate=node['gate']))
-                mark = hashlib.sha256(json.dumps(timeless(
-                    [after, reply.get('value'), reply.get('changed')]), sort_keys=True).encode()).hexdigest()
-                if state['failed'] == ['read-only']:
-                    with self.lock:
-                        lost = [p for p, o in self.state['owned'].items()
-                                if self.file_sha(p) != o['sha']
-                                and p not in (reply.get('files') or [])]
-                    if lost:
-                        self.note(f"{node['address']}: repair left changed files unowned: {lost}")
-                        continue
-                self.record_step(made, reply)
-                receipting(self, RECEIPTS.Ledger.close_ticket, made['ticket'])
-                if mark in record['seen']:
-                    self.note(f"{node['address']}: repeated repair dropped")
-                    continue
-                with self.lock:
-                    record['seen'].append(mark)
-                    if reply['actor'] not in self.state['producers']:
-                        self.state['producers'].append(reply['actor'])
-                    self.save()
-                changed = self.put(node['address'] + '/repaired', reply)
-            again = dict(context, carried=sorted(state['carried']),
-                         gate_failure=dict(judgments=wanted, notes=state['notes']))
-            if changed:
-                again['repaired'] = changed
-            frame, result, review = self.perform(node, run, revision, again, inputs)
-            if not result.get('edited') and not self.failed(frame, result):
-                with self.lock:
-                    record['open'] = None
-                    self.save()
-                return frame, result, review
-            self.fail_gate(record, node, frame, result)
-
-    def fail_gate(self, record, node, frame, result):
-        self.keep_failure(record, node, frame, result)
-        self.retire(frame, result, 'gate failed')
-
     def freeze(self, card, tests):
         with self.lock:
             before = self.state['frozen'].get(card)
@@ -2496,50 +2297,16 @@ class Run:
                     for scope in ['card:' + card, *edges]:
                         self.discard(f'{job}/{scope}')     # made against tests that changed
 
-    def gate_failed(self, address, notes, judgments=None):
-        """Record a failure the run already holds, from the host's stored reply, so that
-        resume enters repair at once. It can only fail a gate, never pass one."""
-        lane, node = self.gate_at(address)
-        with self.lock:
-            require(self.state['deferred'].get(lane, {}).get('address') == address,
-                    'no held lane at ' + address)
-            seen = [f['gates'] for f in self.state['gate_failures'] if f['address'] == address]
-            failed = judgments or (seen[-1] if seen else None)
-            require(failed, 'no failed judgment on record for ' + address)
-            self.gate_record(self.manifest['execution'], node)['open'] = dict(
-                failed=list(failed), carried={}, edited=False, notes=notes, judge=None, gaps=[])
-            self.save()
-
-    def gate_void(self, address, why):
-        """Withdraw a pass, for a gate that edited what it judged. A fresh gate runs on resume."""
-        lane, node = self.gate_at(address)
-        with self.lock:
-            require(address in self.state['accepted'], 'not accepted: ' + address)
-            job, _, scope = lane.partition('/')
-            chain = [n['address'] for n in self.lanes()[job][scope]]
-            later = chain[chain.index(address):]
-            kept = {a: self.state['accepted'].pop(a) for a in chain if a not in later
-                    and a in self.state['accepted']}
-            for a in later:
-                self.state['accepted'].pop(a, None)
-            self.state['saved'][lane] = kept
-            self.state['jobs'].pop(job, None)
-            self.discard(job + '/CUT')
-            self.state.update(partial=None, complete=False)
-            self.note(f'pass withdrawn at {address}: {why}')
-            self.save()
-
-    def gate_at(self, address):
-        lane = address.rsplit('/', 1)[0]
-        job, _, scope = lane.partition('/')
-        nodes = {n['address']: n for n in self.lanes().get(job, {}).get(scope, [])}
-        require(nodes.get(address, {}).get('gate'), 'not a gate position: ' + address)
-        return lane, nodes[address]
-
     def lane(self, nodes, run, revision, context, saved=None):
         outputs, seen = {}, set()
-        indexes = {n['address']:i for i,n in enumerate(nodes)}
+        indexes = {n['address']: i for i, n in enumerate(nodes)}
         pos = 0
+
+        def keep():
+            if saved is not None:
+                with self.lock:
+                    self.state['saved'][saved] = dict(outputs)
+                    self.save()
         if saved is not None:
             # A resumed lane continues at its saved position with its saved outputs.
             outputs = dict(self.state['saved'].get(saved, {}))
@@ -2549,7 +2316,7 @@ class Run:
             n = nodes[pos]
             op = n['operator']
             with self.lock:
-                inputs = {p:outputs[p] if p in outputs else self.state['accepted'][p]
+                inputs = {p: outputs[p] if p in outputs else self.state['accepted'][p]
                           for p in n['requires']
                           if n['scope'] != 'CUT' or p in outputs or p in self.state['accepted']}
             if op == BORN:
@@ -2557,14 +2324,11 @@ class Run:
                 result, again = self.testgen_gate(n, nodes[pos - 1], run, revision, outputs)
                 outputs[n['address']] = result
                 pos += 1
-                if again:                       # once: the writer mends what was turned back
+                if again:                       # the writer mends or finishes what is named
                     pos -= 2
                     for old in nodes[pos:]:
                         outputs.pop(old['address'], None)
-                if saved is not None:
-                    with self.lock:
-                        self.state['saved'][saved] = dict(outputs)
-                        self.save()
+                keep()
                 continue
             if self.by_rule(n, context):
                 outputs[n['address']] = self.pass_by_rule(n, run, revision, outputs)
@@ -2578,75 +2342,64 @@ class Run:
                                  outputs[n['address']] | {'files': []})
                 receipting(self, RECEIPTS.Ledger.close, x)
                 pos += 1
-                if saved is not None:
-                    with self.lock:
-                        self.state['saved'][saved] = dict(outputs)
-                        self.save()
+                keep()
                 continue
-            if op == 'horus.flash':
-                require(context.get('finding',{}).get('grant'), 'no grant')
-            open_gate = self.gate_record(run, n)['open'] if n.get('gate') else None
-            if open_gate:
-                frame = result = review = None      # the failure is already on record
-            else:
-                frame, result, review = self.perform(n, run, revision, context, inputs)
-            if n.get('gate') and (open_gate or result.get('edited') or self.failed(frame, result)):
-                frame, result, review = self.gate_route(n, run, revision, context, inputs,
-                                                        frame, result)
+            frame, result, review = self.perform(n, run, revision, context, inputs)
+            cut = bool(result.get('overflow')) and op not in TEST_WRITERS
+            if cut:                             # the finished pieces stay, a fresh agent takes the rest
+                again = op != 'megistus.lower_plan' and self.unfinished(
+                    n['address'], result.get('pieces') or 0)
+                self.stand(done=False)
+                self.note(f"{n['address']}: cut off, {result.get('pieces') or 0} pieces kept, "
+                          + ('the rest goes to a fresh agent' if again else 'the run goes on with them'))
+                if again:
+                    self.record_step(frame, result, status='unfinished')
+                    self.retire(frame, result, 'cut off')
+                    continue
+            if n.get('gate') and (result.get('edited') or self.failed(frame, result)):
+                self.judgment_failed(n, run, frame, result)
+                continue                        # only a void verdict comes back: a fresh judge is asked
+            if result.get('unsatisfied'):
+                self.record_step(frame, result, status='failed')
+                self.retire(frame, result, 'to healing')
+                raise Fault(f"{n['address']}: {len(result['unsatisfied'])} not satisfied", [dict(
+                    feature='ROOT', test='examiner: ' + str(u['name']), status='seen', error=u.get('why'),
+                    offender=dict(key=None, edge=None, epoch=u.get('epoch')
+                                  if u.get('epoch') in self.manifest['cards'] else None))
+                    for u in result['unsatisfied']])
             action = review['decision']
-            if op == 'ariadne.audit' and 'child' not in context:
-                # A finding stays open until a heal receipt closes it, whatever Ada decides.
+            if op == 'ariadne.audit':
                 for found in self.reported(result):
-                    with self.lock:
-                        self.state['findings'][found['id']] = dict(owner=found['owner'],
-                            status='open', record=self.put(n['address'] + '/' + found['id'], found))
+                    self.find(found['id'], found['owner'], found)
             if action in self.book['branches']:
                 require('branch' not in context, 'recursive conditional branch')
                 code = self.book['branches'][action]
-                require(action!='released' or review.get('release_condition'), 'no release')
-                require(review.get('new_premise') and (n['address'],action,review['new_premise']) not in seen,
+                require(action != 'released' or review.get('release_condition'), 'no release')
+                require(review.get('new_premise') and (n['address'], action, review['new_premise']) not in seen,
                         'unchanged branch')
-                seen.add((n['address'],action,review['new_premise']))
-                sub = dict(address=n['address']+'/'+action,operator=code,job=n['job'],
-                           scope=n['scope'],requires=[],**self.book['operators'][code])
-                effects = self.lane([sub],run,revision,dict(context,branch=review,operand=result))
-                require(action not in ('blocked','terminal_hold'), 'saved continuation')
+                seen.add((n['address'], action, review['new_premise']))
+                sub = dict(address=n['address'] + '/' + action, operator=code, job=n['job'],
+                           scope=n['scope'], requires=[], **self.book['operators'][code])
+                effects = self.lane([sub], run, revision, dict(context, branch=review, operand=result))
+                require(action not in ('blocked', 'terminal_hold'), 'saved continuation')
                 context['branch_result'] = effects[sub['address']]
-            elif action == 'heal':
-                require('caller' not in context and 'branch' not in context, 'settle in existing caller')
-                settling = op == 'ariadne.audit'
-                if settling:
-                    owned = [k for k in self.open_findings()
-                             if self.state['findings'][k]['owner'] == review.get('owner')]
-                    target = review.get('finding', owned[0] if len(owned) == 1 else None)
-                    require(target in owned, 'heal names no open finding of that owner')
-                ret = self.heal(frame, review)
-                if settling:
-                    with self.lock:
-                        self.state['findings'][target].update(status='healed',
-                                                              receipt=ret['evidence'])
-                        self.save()
-                # Only the owner's own lane adopts the repaired revision as its own.
-                if n['scope'] == 'card:' + review['owner']:
-                    revision = ret['revision']
-                context = dict(context, resumed_from=frame['ticket'], repair=ret)
             elif action == 'repeat':
                 require(review.get('counterexample'), 'missing counterexample')
-                self.retry(n['address'], run + '/' + n['address'], frame['revision'], result,
-                           review['counterexample'])
-                if review.get('repair_failed') and 'caller' in context:
-                    pos = 0
-                    context.pop('finding', None)
-                    context['fault'] = result
-                else:
-                    # A position outside any loop repeats itself.
-                    pos = indexes.get(n.get('restart'), pos)
+                self.retry(n, run)
+                pos = indexes.get(n.get('restart'), pos)    # a position outside any loop repeats itself
                 context['counterexample'] = review
                 for old in nodes[pos:]:
-                    outputs.pop(old['address'],None)
-            elif action == 'accept':
+                    outputs.pop(old['address'], None)
+            elif action in ('accept', 'heal'):
+                if action == 'heal':
+                    require(review.get('owner') in self.manifest['cards'], 'heal names no epoch of this run')
+                    self.find(n['address'], review['owner'], review.get('counterexample') or review.get('reason'))
+                    if n['job'] in self.late():
+                        self.record_step(frame, result, status='failed', judged=frame.get('judged_files'))
+                        self.retire(frame, result, 'to healing')
+                        raise Fault(f"{n['address']}: {review['owner']} is at fault", [])
                 try:
-                    self.accept(frame,result)
+                    self.accept(frame, result)
                 except Hold:
                     self.record_refusal(frame, result)
                     raise
@@ -2659,34 +2412,386 @@ class Run:
                     with self.lock:
                         self.state['suites'][n['scope']] = self.put(n['address'] + '/suite', record)
                 if self.produces(op):
-                    with self.lock:
-                        if result['actor'] not in self.state['producers']:
-                            self.state['producers'].append(result['actor'])
-                if op == 'ariadne.audit' and 'child' in context:
-                    require(result.get('finding') and result.get('owner')==context['child']['owner']
-                            and result.get('original_revision')==revision,
-                            "no finding on the child's owner and revision")
-                    # Ariadne names the fault and never repairs; the grant is Horus's.
-                    context['finding'] = dict(result, grant=frame['ticket'])
-                if op == 'horus.flash':
-                    require(result.get('revision') and result['revision']!=revision and result['revision'] not in seen,
-                            'unchanged correction')
-                    seen.add(revision)
-                    revision = result['revision']
-                if op == 'reader.execute':
-                    require(result.get('reader')==n['scope'][7:] and result.get('receipt'),
-                            'wrong reader observation')
-                if op == 'horus.reopen':
-                    require(result.get('readers') == context['child']['readers'],'reader mismatch')
+                    self.produced_by(result)
                 outputs[n['address']] = result
                 pos += 1
-                if saved is not None:
-                    with self.lock:
-                        self.state['saved'][saved] = dict(outputs)
+                keep()
+                # Its tests' writer may still get one back; every other agent is free after its last step.
+                if self.owned(n) and op not in TEST_WRITERS and not any(map(self.owned, nodes[pos:])):
+                    self.stand()
             else:
-                raise Hold('unresolved Ada decision: '+str(action))
-            self.retire(frame,result,'rule' if review.get('by_rule') else action)
+                raise Hold('unresolved Ada decision: ' + str(action))
+            self.retire(frame, result, 'rule' if review.get('by_rule') else action)
         return outputs
+
+    def produced_by(self, result):
+        with self.lock:
+            if result['actor'] not in self.state['producers']:
+                self.state['producers'].append(result['actor'])
+
+    def judgment_failed(self, node, run, frame, result):
+        """A judge that changed what it judged proves nothing: the files are back, a fresh one is
+        asked. A judgment that failed goes to Healing."""
+        failed = self.failed(frame, result)
+        self.record_step(frame, result, status='failed', judged=frame['judged_files'])
+        with self.lock:
+            self.state['gate_failures'].append(dict(address=node['address'], gates=failed,
+                                                    edited=bool(result.get('edited'))))
+        self.retire(frame, result, 'judgment failed')
+        if result.get('edited'):
+            self.note(f"{node['address']}: the judge changed files; they are back and a fresh judge is asked")
+            self.retry(node, run)
+            return
+        notes = result.get('notes')
+        self.spec_gaps(node, result.get('spec_gaps') or [])
+        raise Fault(f"{node['address']}: not passed: {', '.join(failed)}", [dict(
+            feature='ROOT', test='judgment ' + k, status='seen',
+            error=notes.get(k) if isinstance(notes, dict) and notes.get(k) else notes,
+            offender=dict(key=None, epoch=None, edge=None)) for k in failed])
+
+    # Healing. Every offender goes one way: first a healer for each epoch or handoff that owns some,
+    # all at once; then, for what is left or has no owner, Ariadne's ruling and a healer that knows it
+    # and every earlier try. Horus lays each result in and runs the tests it can reach. It stays when
+    # something red turned green and nothing green turned red. So it ends by itself: each repair that
+    # stays leaves fewer reds, an offender is tried once at each place, and a cause is tried once.
+
+    MENDS = ('Never-Built', 'Regression (Direct)', 'Regression (Collateral)')
+
+    def late(self):
+        """The jobs that judge the finished product; they run again after a repair."""
+        chain = {*self.execution['follows'], *self.execution['follows'].values()}
+        return [j for j, after in self.execution['after'].items() if chain & set(after) and j not in chain]
+
+    def place(self, row):
+        """The scope that owns an offender, or None."""
+        found = row.get('offender') or {}
+        if found.get('edge'):
+            return next(('edge:' + e['id'] for e in self.manifest['crossings']
+                         if [e['from'], e['to']] == list(found['edge'])), None)
+        return 'card:' + found['epoch'] if found.get('epoch') in self.manifest['cards'] else None
+
+    def heal(self, key, fault):
+        """True when a repair stayed, so there is something new to judge."""
+        with self.lock:
+            rows = {named(r): r for r in (self.state.get('audit_report') or {}).get('rows', [])}
+            left = {named(r): r for r in fault.offenders}
+            for name, found in self.state['findings'].items():
+                if found['status'] == 'open':
+                    left.setdefault(f"{found['owner']}/finding {name}", dict(
+                        feature=found['owner'], test='finding ' + name, status='seen', error=found['said'],
+                        offender=dict(key=None, epoch=found['owner'], edge=None)))
+        changed = False
+        while left:
+            jobs = self.swarm(left) or self.flash(key, left)
+            if not jobs:
+                break
+            self.note(f"healing: {len(jobs)} at once: " + ', '.join(
+                f"{j['scope']} ({len(j['rows'])})" for j in jobs))
+            with ThreadPoolExecutor(max_workers=len(jobs)) as pool:
+                stayed = list(pool.map(lambda job: self.mend(key, job, rows), jobs))
+            for job, good in zip(jobs, stayed):
+                changed = changed or good
+                for row in job['rows'] if good else ():
+                    if row['status'] == 'seen':           # no test shows it: the next judge does
+                        left.pop(named(row), None)
+                        if row['test'].startswith('finding '):
+                            with self.lock:
+                                self.state['findings'][row['test'][8:]]['status'] = 'healed'
+            left = {n: rows.get(n, r) for n, r in left.items() if rows.get(n, r)['status'] != 'green'}
+        with self.lock:
+            self.state['survivors'] = [dict(feature=r['feature'], test=r['test'],
+                                            why=self.state['healing']['held'].get(n)) for n, r in left.items()]
+            self.save()
+        return changed
+
+    def swarm(self, left):
+        """Stage one: a job for every epoch or handoff that owns an offender nobody tried there."""
+        book, groups = self.state['healing'], {}
+        for name, row in left.items():
+            scope = self.place(row)
+            if scope and name not in book['held'] and row.get('born') != 'open':
+                groups.setdefault(scope, []).append(row)
+        mark = lambda scope, row: [named(row), row['offender'].get('key') or scope]
+        new = {scope: rows for scope, rows in groups.items()
+               if any(mark(scope, r) not in book['tried'] for r in rows)}
+        # A handoff waits while one of its ends is being mended: that may be its fault too.
+        jobs = [dict(scope=scope, rows=rows) for scope, rows in new.items() if not (
+            scope.startswith('edge:') and {'card:' + c for c in self.touched(scope)[0]} & set(new))]
+        with self.lock:
+            for job in jobs:
+                book['tried'] += [m for m in (mark(job['scope'], r) for r in job['rows'])
+                                  if m not in book['tried']]
+            self.save()
+        return jobs
+
+    def flash(self, key, left):
+        """Stage two: Ariadne names the cause of what is left; each cause is tried once."""
+        book, groups = self.state['healing'], {}
+        for name, row in left.items():
+            if name in book['held'] or row.get('born') == 'open':
+                continue
+            group = name if row['status'] == 'seen' else self.place(row) or f"{row['feature']} {row['status']}"
+            groups.setdefault(group, []).append(row)
+        if not groups:
+            return []
+        with ThreadPoolExecutor(max_workers=len(groups)) as pool:
+            said = list(pool.map(lambda rows: self.rule_on(key, rows), groups.values()))
+        jobs = []
+        with self.lock:
+            for rows, (ruling, why) in zip(groups.values(), said):
+                marks = [[named(r), ruling['owner'], ruling['cause'], ruling['node']] for r in rows] if ruling else []
+                if not ruling:
+                    pass
+                elif ruling['cause'] not in (*self.MENDS, 'Evidence Defect'):
+                    why = f"{ruling['cause']}: {ruling['gap'] or ruling['why']}"
+                    self.state.setdefault('spec_gaps', []).append(dict(
+                        address=key, judgment=ruling['cause'], note=ruling['gap'] or ruling['why']))
+                elif all(m in book['ruled'] for m in marks):
+                    why = f"the same cause again: {ruling['cause']} in {ruling['node'] or ruling['owner']}: {ruling['why']}"
+                else:
+                    book['ruled'] += [m for m in marks if m not in book['ruled']]
+                    jobs.append(dict(scope=ruling['scope'], rows=rows, ruling=ruling))
+                    continue
+                book['held'].update({named(r): why for r in rows})
+            self.save()
+        return jobs
+
+    def tries(self, rows):
+        with self.lock:
+            return [t for r in rows for t in self.state['healing']['attempts'].get(named(r), [])]
+
+    def outside(self, operator, scope, job, **more):
+        """A step beside the compiled rail: a ruling, a heal, or a try of one."""
+        with self.lock:
+            count = self.state['healing'].setdefault('count', {})
+            count[scope] = count.get(scope, 0) + 1
+            return dict(self.book['operators'][operator], operator=operator, scope=scope, job=job,
+                        requires=[], address=f'Healing/{scope}/{count[scope]:02}', **more), count[scope]
+
+    def step(self, node, context):
+        """Perform one step beside the rail; a step that is lost leaves no open ticket."""
+        run, revision = self.manifest['execution'], self.manifest['authority']
+        self.local.ticket, self.local.address = None, node['address']
+        try:
+            return self.perform(node, run, revision, context, {})[:2]
+        except Hold:
+            with self.lock:
+                self.state['active'].pop(self.local.ticket, None)
+                self.save()
+            raise
+
+    def rule_on(self, key, rows):
+        """(Ariadne's ruling, None) or (None, why there is none)."""
+        self.local.lane, why = key, set()
+        scope = self.place(rows[0]) or 'ROOT'
+        try:
+            while True:
+                node, _ = self.outside('ariadne.audit', scope, 'Healing')
+                try:
+                    frame, result = self.step(node, dict(survivor=dict(
+                        rows=rows, attempts=self.tries(rows), epochs=self.manifest['cards'],
+                        handoffs=[e['id'] for e in self.manifest['crossings']])))
+                    try:
+                        ruling = self.ruling(result)
+                    finally:
+                        self.record_step(frame, result)
+                        self.retire(frame, result, 'ruling')
+                    return ruling, None
+                except Hold as error:
+                    if str(error) in why:           # the same again: nothing new to ask
+                        return None, f'no usable ruling: {error}'
+                    why.add(str(error))
+        finally:
+            self.local.lane = None
+
+    def mend(self, key, job, rows):
+        """One healer, or a test's new author. True when what it made stays."""
+        self.local.lane, scope, ruling = key, job['scope'], job.get('ruling')
+        tests = bool(ruling) and ruling['cause'] == 'Evidence Defect'
+        frame, result, stayed, seat = None, {}, False, None
+        try:
+            if tests:
+                node, context = self.new_author(job)
+            else:
+                self.may_repair(scope.partition(':')[2])
+                node, number = self.outside('horus.flash', scope, 'Healing')
+                node['task'] = f'healing/{scope}' + (f'#{number}' if number > 1 else '')
+                context = dict(offenders=job['rows'], attempts=self.tries(job['rows']),
+                               **(dict(ruling=ruling) if ruling else {}))
+            nodes, writes = self.touched(node['scope'])
+            self.queue.add(node['task'], nodes, (), writes)
+            frame, result = self.step(node, context)
+            seat = frame['agent']['id']
+            why = 'cut off: it wrote more than the longest healer that came to an end' \
+                if result.get('overflow') and not result.get('files') else None
+            if not why:
+                require(tests or result.get('actor'), 'unnamed healer')
+                why = self.land(frame, result, job, rows, tests)
+                stayed = why is None
+        except Hold as error:
+            why = str(error)
+        finally:
+            self.stand()
+            with self.lock:
+                if frame:
+                    self.record_step(frame, dict(result, files=sorted(result.get('files') or {}) if stayed else []),
+                                     status='settled' if stayed else 'failed')
+                    self.retire(frame, result, 'healed' if stayed else 'put back')
+                for row in job['rows']:
+                    self.state['healing']['attempts'].setdefault(named(row), []).append(dict(
+                        agent=seat, at=scope or 'its test', files=sorted(result.get('files') or {}),
+                        said=result.get('notes') or result.get('value'), stayed=stayed, why=why,
+                        **(dict(ruling=ruling) if ruling else {})))
+                self.save()
+            self.local.lane = None
+        return stayed
+
+    def new_author(self, job):
+        """Ariadne finds the test itself wrong: someone who did not write the code writes that one anew."""
+        ruling = job['ruling']
+        row = next((r for r in job['rows'] if ruling['test'] in (r['test'], named(r))), None) or (
+            job['rows'][0] if len(job['rows']) == 1 else None)
+        require(row and row['status'] != 'seen', 'the ruling names no test of these: ' + str(ruling['test']))
+        scope = 'ROOT' if row['feature'] == 'ROOT' else 'card:' + row['feature']
+        held = self.state['born'].get(scope)
+        require(held, 'no frozen tests for ' + scope)
+        mark = next((m for m in self.read(held['value'])['marks'] if m['test'] == row['test']), None)
+        require(mark and mark['sentence'], 'its test lowers no sentence: ' + row['test'])
+        node, number = self.outside(held['writer'], scope, 'Testgen', part=True, mend={row['test']: dict(
+            test=row['test'], number=mark['sentence'], why=[ruling['why']])})
+        job.update(test=row['test'], feature=row['feature'], born=scope)
+        return dict(node, task=f'testgen/{scope}#{number}'), dict(ruling=ruling)
+
+    def reach(self, scope):
+        """The features whose tests a change there can turn: itself, all that build on it, the whole app."""
+        found, todo = {'ROOT'}, list(self.touched(scope)[1])
+        while todo:
+            name = todo.pop()
+            if name not in found:
+                found.add(name)
+                todo += [e['to'] for e in self.manifest['crossings'] if e['from'] == name]
+        return sorted(found)
+
+    def land(self, frame, result, job, rows, tests):
+        """Lay the files in and run what they reach. None when they stay, else why they were put back."""
+        files = result.get('files')
+        require(isinstance(files, dict) and files, 'no file came back')
+        scope = job['born'] if tests else frame['scope']
+        with self.landing:
+            self.put_back()
+            self.may_write(files, scope, tests)
+            fresh = {p: Path(c).read_bytes() for p, c in files.items()}
+            old = {p: Path(p).read_bytes() if Path(p).is_file() else None for p in files}
+            with self.lock:
+                owned, born = ({p: copy.deepcopy(self.state['owned'].get(p)) for p in files},
+                               copy.deepcopy(self.state['born'].get(scope)))
+            why = 'the test run did not finish'
+            try:
+                for p, raw in fresh.items():
+                    Path(p).parent.mkdir(parents=True, exist_ok=True)
+                    Path(p).write_bytes(raw)
+                if tests:
+                    self.one_test_only(files, job)
+                new = {named(r): r for r in self.part(self.reach(scope))}
+                green = lambda r: bool(r) and r['status'] == 'green'
+                lost = [n for n, r in new.items() if not green(r) and green(rows.get(n))]
+                won = [n for n, r in new.items() if green(r) and n in rows and not green(rows[n])]
+                still = [r for r in job['rows'] if not green(new.get(named(r), r)) and r['status'] != 'seen']
+                if lost:
+                    why = 'it turned red: ' + '; '.join(f"{n}: {new[n].get('error')}" for n in lost)
+                elif still and not won:
+                    why = 'still red: ' + '; '.join(
+                        f"{named(r)}: {new.get(named(r), r).get('error')}" for r in still)
+                else:
+                    why = None
+            finally:
+                if why is not None:
+                    for p, raw in old.items():
+                        if raw is None:
+                            Path(p).unlink(missing_ok=True)
+                        else:
+                            Path(p).write_bytes(raw)
+                    with self.lock:
+                        for p, row in owned.items():
+                            if row:
+                                self.state['owned'][p] = row
+                        if born:
+                            self.state['born'][scope] = born
+            if why is None:
+                with self.lock:
+                    rows.update(new)
+                    if tests:
+                        self.state['changes'].append(dict(feature=job['feature'], test=job['test'], file=sorted(files),
+                                                          author=frame['agent']['id'], reason=job['ruling']['why']))
+                    else:
+                        self.own(files, frame)
+                        self.produced_by(result)
+                    self.save()
+        return why
+
+    def own(self, files, frame):
+        """Whose files these are now, so that the next run and judge take them as they stand."""
+        step = f"{frame['run']}/{frame['address']}#{frame['attempt']}"
+        for p in files:
+            self.state['owned'][p] = dict(sha=self.file_sha(p), step=step, scope=frame['scope'],
+                                          operator=frame['operator'])
+            self.hold_bytes(p)
+
+    def hold_bytes(self, path):
+        raw = Path(path).read_bytes()
+        kept = self.store/hashlib.sha256(raw).hexdigest()
+        if not kept.exists():
+            kept.write_bytes(raw)
+
+    def put_back(self):
+        """A healer works on a copy. What it changed in the product or the tests itself goes back."""
+        with self.lock:
+            owned = {p: o['sha'] for p, o in self.state['owned'].items()}
+        for p, sha in owned.items():
+            if self.file_sha(p) == sha:
+                self.hold_bytes(p)
+            elif (self.store/sha).is_file():
+                Path(p).write_bytes((self.store/sha).read_bytes())
+                self.note('changed outside its copy, put back: ' + p)
+
+    def may_write(self, files, scope, tests):
+        """A healer writes in its own epoch's folder and never a test; a test's author only that file."""
+        with self.lock:
+            suites = {p: s for s, b in self.state['born'].items() for p in b['files']}
+            owned = {p: o['scope'] for p, o in self.state['owned'].items() if p not in suites}
+        writes = self.touched(scope)[1]
+        mine = {str(Path(p).parent) for p, s in owned.items() if s and s != 'CUT' and self.touched(s)[1] == writes}
+        for p, candidate in files.items():
+            require(os.path.isabs(p) and self.file_sha(candidate), 'not a file: ' + str(candidate))
+            if tests:
+                require(suites.get(p) == scope, 'not a test file of ' + scope + ': ' + p)
+                continue
+            require(p not in suites, 'a frozen test may not be changed: ' + p)
+            require(p in owned and self.touched(owned[p])[1] == writes or p not in owned and (
+                not mine or any(Path(p).is_relative_to(m) for m in mine)), f'not a file of {scope}: {p}')
+
+    def one_test_only(self, files, job):
+        """The new test keeps its name and passes the born filters; every other test is untouched."""
+        scope = job['born']
+        marks = lambda: {m['test']: m['sha'] for m in self.read(self.state['born'][scope]['value'])['marks']}
+        before = marks()
+        with self.lock:
+            for p in files:
+                self.state['owned'][p]['sha'] = self.file_sha(p)
+                self.hold_bytes(p)
+        self.testgen_current(scope)
+        after = marks()
+        moved = sorted(n for n in before.keys() | after.keys() if before.get(n) != after.get(n))
+        require(moved == [job['test']], 'more than the one test was changed: ' + ', '.join(moved))
+
+    def part(self, names):
+        """The rows of these features and their handoffs, as the files stand."""
+        node = next(n for n in self.execution['nodes']
+                    if n['operator'] == 'horus.run_suite' and n['scope'] == 'ROOT')
+        frame, result = self.step(dict(node, address=node['address'] + '/part', only=names), {})
+        self.record_step(frame, result)
+        self.retire(frame, result, 'rule')
+        return self.report_body(result)['rows']
 
     def run(self, capacity=None):
         """capacity is how many workers the host can run at once; unstated means it can scale."""
@@ -2703,7 +2808,7 @@ class Run:
             # Tickets still active were interrupted: their effect is unknown.
             for ticket, row in list(self.state['active'].items()):
                 self.defer(row['lane'] or row['address'], row['address'], 'interrupted', True)
-            self.count_tries()
+            self.carried_out()
             for key, held in list(self.state['deferred'].items()):
                 if (self.state.get('backup', {}).get(key) or {}).get('aside'):
                     continue
@@ -2712,11 +2817,6 @@ class Run:
                         for t, row in held['active'].items()):
                     continue
                 del self.state['deferred'][key]
-            for record in self.state.get('gate_repairs', {}).values():
-                final = self.code_first and record.get('final')
-                if record['open'] and record['rounds'] >= (
-                        0 if final else self.settings['gate_repair_limit']):
-                    record['recheck'] = True
             self.state['partial'] = None
             self.save()
         return self.drive(capacity)
@@ -2780,60 +2880,44 @@ class Run:
         return None
 
     def work(self, key, nodes, run, revision, context):
-        self.local.lane, self.local.address = key, nodes[0]['address']
-        job, _, scope = key.partition('/')
-        self.local.again = False
-        with self.lock:
-            self.local.reads = self.reading(job, scope, nodes)
-            self.state['reads'][key] = dict(self.local.reads)
-            if scope.startswith('card:'):
-                revision = self.revision(scope[5:])
+        self.local.lane, self.local.address, self.local.seat = key, nodes[0]['address'], None
+        done = False
         try:
             results = self.lane(nodes, run, revision, context, saved=key)
-        except Stale:
-            with self.lock:
-                for ticket, row in list(self.state['active'].items()):
-                    if row['lane'] == key:
-                        del self.state['active'][ticket]
-                self.discard(key)
-                self.save()
+            done = True
+        except Fault as fault:
+            try:
+                if self.heal(key, fault):
+                    self.judge_again()
+                    return
+                left = self.state.get('survivors') or []
+                self.defer(key, self.local.address, f'{fault}; healing is through, left: ' + '; '.join(
+                    f"{r['feature']}/{r['test']}: {r['why'] or 'open'}" for r in left), False)
+            except Hold as error:
+                self.defer(key, self.local.address, str(error), False)
         except Hold as error:
             self.defer(key, self.local.address, str(error), isinstance(error, Uncertain))
         else:
             with self.lock:
-                if self.local.again or self.outdated(self.local.reads):
-                    self.discard(key)
-                else:
-                    self.state['accepted'].update(results)
-                    self.state.get('rulings', {}).pop(key, None)    # that stall is over
-                    self.state.get('backup', {}).pop(key, None)
+                self.state['accepted'].update(results)
+                self.state.get('rulings', {}).pop(key, None)    # that stall is over
+                self.state.get('backup', {}).pop(key, None)
                 self.save()
         finally:
-            self.local.lane, self.local.reads = None, None
+            self.stand(done)
+            self.local.lane = None
 
-    def follow(self, lanes, key, nodes, run, revision, context):
-        """Run a lane, then the lane that follows it for the same scope, without
-        waiting for the other scopes of the first job."""
-        try:
-            self.work(key, nodes, run, revision, context)
-        finally:
-            with self.lock:
-                self.claimed.discard(key)
-        job, _, scope = key.partition('/')
-        for later, first in self.execution['follows'].items():
-            after = lanes[later].get(scope) if first == job and ':' in scope else None
-            if not after:
-                continue
-            key = later + '/' + scope
-            with self.lock:
-                if (not set(after[0]['requires']) <= self.state['accepted'].keys()
-                        or key in self.state['deferred'] or self.done(after)
-                        or self.blocked(lanes, later, scope, set())
-                        or key in self.claimed):
-                    continue
-                self.claimed.add(key)
-                context = self.context(lanes, later, scope, set())
-            self.follow(lanes, key, after, run, revision, context)
+    def judge_again(self):
+        """The product changed: whatever judged it before judges it afresh."""
+        with self.lock:
+            late = self.late()
+            for key in {a.rsplit('/', 1)[0] for a in self.state['accepted']} | set(self.state['saved']):
+                if key.split('/')[0] in late:
+                    self.discard(key)
+            for job in late:
+                self.state['jobs'].pop(job, None)
+            self.state.pop('report', None)
+            self.save()
 
     def context(self, lanes, job, scope, waiting):
         prior = self.execution['after'][job]
@@ -2862,10 +2946,6 @@ class Run:
                       for p in own + sorted(last.values())}
         else:
             inputs = self.bundle(admitted)
-        for card, reference in self.state['healed'].items():
-            if kind not in ('card', 'edge') or card in self.upstream([name]) | {name} or (
-                    kind == 'edge' and card in self.reading(job, scope, lanes[job][scope])):
-                inputs[reference['address']] = reference
         context = dict(predecessors={j: self.put(j + '/admission', a)
                                      for j, a in self.state['jobs'].items()},
                        admitted_inputs=inputs)
@@ -2918,24 +2998,26 @@ class Run:
         try:
             return self._drive(capacity)
         finally:
-            with self.lock:
-                found = self.state['swarm'] = self.swarm()
-                self.save()
-            self.note(f"swarm: {' '.join(f'{t} {n}' for t, n in found['epochs'].items())}, {found['agents']} agents, "
-                      f"{found['at_once']} at work at once")
+            if self.queue:
+                with self.lock:
+                    found = self.state['swarm'] = self.queue.record(len(self.manifest['cards']))
+                    self.save()
+                self.note(f"queue: {found['dispatches']} jobs, {found['started']} agents, {found['most_at_once']} at "
+                          f"work at once, idle {found['idle_share']:.0%}")
             receipting(self, RECEIPTS.Ledger.flush)
 
     def _drive(self, capacity):
         run = self.manifest['execution']
         rev = self.manifest['authority']
         lanes = self.lanes()
-        ceiling = self.settings['swarm_ceiling'] or max(28, len(self.manifest['cards']) + 1)
-        self.capacity = max(1, min(capacity or ceiling, ceiling))
-        self.limit, self.limited, self.alone, self.probe_after = self.floor(), False, False, 0
+        every = sum(map(len, lanes.values()))
+        self.capacity = max(1, min(capacity or every, every))       # calls at once: what the host states
+        self.limit, self.limited, self.alone, self.probe_after = self.capacity, False, False, 0
+        self.fill_queue()
         if self.capacity == 1:
             self.say_single('the host states a width of 1')
-        # One thread per lane that could be in flight; the slots decide how many calls run.
-        with ThreadPoolExecutor(max_workers=max(ceiling, self.capacity)) as pool:
+        # One thread per lane; the queue decides who works, the slots how many calls run.
+        with ThreadPoolExecutor(max_workers=every) as pool:
             flying = {}
             while True:
                 waiting, progressed = set(), False
@@ -2946,7 +3028,7 @@ class Run:
                         for scope, nodes in lanes[job].items():
                             key = job + '/' + scope
                             if key in waiting or key in self.state['deferred'] or self.done(nodes) \
-                                    or key in self.claimed:
+                                    or key in flying.values():
                                 continue
                             if self.blocked(lanes, job, scope, waiting):
                                 waiting.add(key)
@@ -2957,7 +3039,7 @@ class Run:
                     for scope, nodes in lanes[job].items():
                         key = job + '/' + scope
                         if key in waiting or key in self.state['deferred'] or self.done(nodes) \
-                                or key in self.claimed or (early and ':' not in scope):
+                                or key in flying.values() or (early and ':' not in scope):
                             continue
                         if scope == 'CUT':
                             # Settle starts once every lane it waits on is terminal.
@@ -2967,18 +3049,10 @@ class Run:
                                 ready.append((key, scope, nodes))
                         elif set(nodes[0]['requires']) <= self.state['accepted'].keys():
                             ready.append((key, scope, nodes))
-                    if ready:
+                    for key, scope, nodes in ready:
                         with self.lock:
-                            # Checked again here: a chain may have taken or finished a lane.
-                            prepared = []
-                            for key, scope, nodes in ready:
-                                if key not in self.claimed and not self.done(nodes):
-                                    self.claimed.add(key)
-                                    prepared.append(
-                                        (key, nodes, self.context(lanes, job, scope, waiting)))
-                        for key, nodes, context in prepared:
-                            future = pool.submit(self.follow, lanes, key, nodes, run, rev, context)
-                            flying[future] = key
+                            context = self.context(lanes, job, scope, waiting)
+                        flying[pool.submit(self.work, key, nodes, run, rev, context)] = key
                     if flying:
                         if job in self.state['jobs'] or job in self.execution['follows'].values():
                             continue    # a job after this one may have ready lanes too
