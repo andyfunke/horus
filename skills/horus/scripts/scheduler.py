@@ -192,8 +192,9 @@ class Queue:
                 needed_per_epoch=self.needed(epochs) if epochs else None)
 
     def needed(self, epochs):
-        """The smallest swarm that would have been as fast as the fastest, for each epoch."""
-        jobs = {n: j for n, j in self.jobs.items() if j['state'] == 'done' and j['turns']}
+        """The smallest swarm that would have been as fast as the fastest, for each epoch. Healing waits
+        for test reports, not for agents, so it is left out."""
+        jobs = {n: j for n, j in self.jobs.items() if j['state'] == 'done' and j['turns'] and j['tier'] != 'healing'}
         if not jobs:
             return None
         spans = {}
