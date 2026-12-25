@@ -49,20 +49,17 @@ ADA_OPERATORS = ('horus.wire', 'horus.swarm_collect', 'horus.root_join', 'horus.
 AFTER_JUDGMENT = ('horus.root_join', 'horus.deliver', 'horus.partial')
 # Positions code first passes by rule, with no dispatch at all.
 ADVISORY = ('megistus.up', 'megistus.down', 'megistus.trace_wire', 'megistus.root',
-            'reaper.inquire')
+            'ariadne.audit')
 # Positions a host does with a script. A frame says so, so no worker is spent on them.
 MECHANICAL = ('chiron.install', 'horus.admit', 'horus.port_contract', 'horus.epochs',
               'horus.swarm_dispatch', 'horus.swarm_collect', 'horus.epoch_join',
-              'horus.epoch_qualify', 'horus.run_suite', 'horus.settle', 'canary.settle')
+              'horus.epoch_qualify', 'horus.run_suite', 'horus.settle')
 FILES = 'Reply `files`: the absolute path of every file you wrote or changed. They are hashed.'
 # Positions that change files: the reply names them in `files`, or the step does not settle.
 WRITERS = ('megistus.testgen', 'megistus.root_integration_testgen',
            'megistus.lower_code')
 # These name what they changed, which may be nothing.
 EDITORS = ('horus.wire', 'megistus.gate_repair', 'horus.flash')
-# Positions that hand back product code: canaries are laid in every file they name.
-CANARIED = ('megistus.lower_code', 'megistus.code', 'horus.wire', 'megistus.gate_repair',
-            'horus.flash')
 # Three tiers of epochs. One agent owns one epoch of one tier: every step in which its suite and
 # tests, its plan and code, or the wire of its handoff are made.
 TIERS = dict(Testgen='testgen', Build='featuregen', Wiring='wiring')
@@ -246,16 +243,15 @@ SAME_ORDER_BOOKS = ()
 def installed(directory):
     """Use only pinned bytes. Chiron packages rename SKILL.md to PROCEDURE.md."""
     entries = {}
-    for register in ('pin-lock.json', 'constellation-lock.json'):
-        for name, module in load(ROOT / register)['skills'].items():
-            for relative, item in module['files'].items():
-                path = Path(directory) / name / relative
-                if relative == 'SKILL.md':
-                    if not path.exists():
-                        path = path.with_name('PROCEDURE.md')
-                    entries[name] = str(path)
-                require(hashlib.sha256(path.read_bytes()).hexdigest() == item['sha256'],
-                        'changed procedure: ' + str(path))
+    for name, module in load(ROOT / 'pin-lock.json')['skills'].items():
+        for relative, item in module['files'].items():
+            path = Path(directory) / name / relative
+            if relative == 'SKILL.md':
+                if not path.exists():
+                    path = path.with_name('PROCEDURE.md')
+                entries[name] = str(path)
+            require(hashlib.sha256(path.read_bytes()).hexdigest() == item['sha256'],
+                    'changed procedure: ' + str(path))
     return entries
 
 
@@ -343,7 +339,7 @@ class Run:
         self.lock = threading.RLock()
         self.directory = Path(workspace)
         self.directory.mkdir(parents=True, exist_ok=True)
-        self.path = self.directory/'CanaryBox.json'
+        self.path = self.directory/'run.json'
         self.store = self.directory/'refs'
         self.store.mkdir(exist_ok=True)
         self.scripts = root/'legis/scripts'
@@ -353,12 +349,10 @@ class Run:
         if self.settings['receipts']:
             contracts = root/'legis/references/contracts.json'
             self.receipts = RECEIPTS.Ledger(
-                self.directory/'canary-box/receipts',
+                self.directory/'receipts',
                 RECEIPTS.Book(contracts, self.keys['supergit']()), self.note)
         # Keyed spec and doctrine pieces. A worker is handed its own pieces and no whole file.
         self.slicer = module(root/'legis/scripts/slices.py')
-        flow = root/'legis/scripts/flow.py'
-        self.flow = module(flow) if flow.is_file() else None
         # Genesis filled the AST before the run: a node for every piece, epoch and handoff.
         self.nodes = self.slicer['Store'](self.directory/'ast')
         self.genesis = self.slicer['genesis'](self.directory/'ast')
@@ -405,10 +399,6 @@ class Run:
             self.reopen_changed()
         self.state['slices'] = {name: ref for name, (ref, _) in self.packets.items()}
         self.save()
-        observer = module(root/'canary/scripts/canary.py')
-        self.canonical = observer['canonical']
-        self.canary = observer['Canary'](
-            self.directory, manifest['authority'], manifest['execution'])
         if not resume:
             receipting(self, self._receipt_start)
 
@@ -471,8 +461,6 @@ class Run:
         """RUN/JOB/SCOPE/POSITION[/TEST]#ATTEMPT[/EDIT], read into its place under the scope."""
         if step == 'spec':
             return self.nodes.top(self.namespace)
-        if step.startswith('canary/'):                # a marker carries its own key
-            return f"{self.namespace}:{step.partition('/')[2]}"
         body, _, attempt = step.rpartition('#')
         attempt, _, edit = attempt.partition('/')
         run, job, _, position, *test = body.split('/', 4)
@@ -562,9 +550,6 @@ class Run:
         slices = [frame['slice']['key']] if frame.get('slice') else []
         ledger = getattr(self, 'receipts', None)
         x = ledger and ledger.of(frame.get('exchange') or frame.get('ticket'), 'execute')
-        if not judged and frame['operator'] in CANARIED:
-            problems = self.lay_canaries(frame, result, step)   # before the bytes are hashed
-            receipting(self, self._receipt_canary, x, result, problems)
         try:
             self._record_node(frame, result, status, edits, judged, step, steps, slices)
         except Hold as error:
@@ -575,22 +560,6 @@ class Run:
         receipting(self, lambda ledger: ledger.nested(x, 'key', [
             ('R.run', 'PASS', None, None), ('supergit.keyed', 'PASS', None, None)],
             'supergit', 'library'))
-
-    def _receipt_canary(self, ledger, x, result, problems):
-        files = result.get('files')
-        if x is None:
-            return
-        named = isinstance(files, (list, dict)) and any(
-            isinstance(p, str) and self.flow and os.path.isfile(p) and self.flow['product'](p)
-            for p in files)
-        if not self.flow:
-            ledger.judge(x, 'F.canary', 'HOLD', 'no canary tool is installed', 'none')
-        elif problems:
-            ledger.judge(x, 'F.canary', 'FAIL', '; '.join(problems[:4]))
-        else:
-            ledger.judge(x, 'F.canary', 'PASS')
-        if named:
-            ledger.nested(x, 'canary', [('R.run', 'PASS', None, None)], 'canary', 'library')
 
     def _record_node(self, frame, result, status, edits, judged, step, steps, slices):
         with self.lock:
@@ -643,44 +612,6 @@ class Run:
             self.record_step(frame, result, status='failed', judged=frame.get('judged_files'))
         except Exception as error:
             self.note(f"not recorded: {frame['address']}: {type(error).__name__}: {error}")
-
-    def lay_canaries(self, frame, result, step):
-        """A canary node on the AST for each marker. Flow is data, so this never holds a run.
-        Returns what could not be marked."""
-        files, problems = result.get('files'), []
-        if not self.flow or not isinstance(files, (list, dict)):
-            return problems
-        for path in files:
-            try:
-                if not (isinstance(path, str) and os.path.isabs(path) and os.path.isfile(path)
-                        and self.flow['product'](path)):
-                    continue
-                key = self.file_key(path, None, frame.get('scope')).partition('@')[0]
-                home = self.nodes.hashing.position(key)['stem'].partition(':')[2]
-                placements, gaps = self.flow['relay'](path, home)
-                with self.lock:
-                    for place in placements:
-                        name = 'canary/' + place['key']
-                        old = self.state['ast'].get(name)
-                        if old and json.loads(self.nodes.get(old))['block'] == place['block']:
-                            continue
-                        marker = self.namespace + ':' + place['key']
-                        self.nodes.learn(self.nodes.hashing.position(marker)['parent'],
-                                         place['function'])
-                        self.nodes.learn(marker, place['kind'])
-                        self.state['ast'][name] = self.node_put(dict(
-                            op='horus.canary', step=name, to=None, scope=frame.get('scope'),
-                            status='settled', ms=time.time_ns() // 1_000_000, path=path,
-                            function=place['function'], kind=place['kind'], block=place['block'],
-                            **{'from': [dict(step=step, node=None)], 'in': [], 'out': []}))
-                for gap in gaps:
-                    if gap['why'] != 'limit':
-                        self.note(f"canary gap in {path}:{gap['line']}: {gap['why']}")
-                        problems.append(f"gap in {path}:{gap['line']}: {gap['why']}")
-            except Exception as error:
-                self.note(f'no canaries in {path}: {error}')
-                problems.append(f'no canaries in {path}: {error}')
-        return problems
 
     def record_report(self, frame, body):
         """Heals and test corrections the report made, one node each, then the files it ran."""
@@ -770,7 +701,7 @@ class Run:
             self.state['audit_report'] = body          # a red one too: Ariadne reads it
         with self.lock:
             # Raised whether or not the report is green; the session keeps them for the owner.
-            self.state['canaries'] = body.get('canaries') or []
+            self.state['faults'] = body.get('faults') or []
             self.save()
         self.record_report(frame, body)       # heals happened even when the report is still red
         tested = {r['feature'] for r in rows if r['test'] != 'wiring'}
@@ -1452,7 +1383,7 @@ class Run:
         receipting(self, self._receipt_refs, x, 'reply', reply)
         receipting(self, RECEIPTS.judge_reply, x, self, frame, reply, phase)
         if op in ('megistus.code',) and isinstance(reply, dict) and reply.get('files'):
-            receipting(self, RECEIPTS.Ledger.add, x, 'F.files', 'F.canary')
+            receipting(self, RECEIPTS.Ledger.add, x, 'F.files')
             receipting(self, lambda ledger: ledger.judge(
                 x, 'F.files', *RECEIPTS.files(ledger, self, frame, reply)))
         self.settle_usage(row, reply)
@@ -1554,8 +1485,6 @@ class Run:
             frame['mechanical'] = True
         if central and (self.directory/'audits').is_dir():
             frame['rulings'] = str(self.directory/'audits')     # report.py --rulings
-        if central:
-            frame['canary_box'] = str(self.directory/'canary-box')     # report.py --canary-box
         if node['operator'] in WRITERS + EDITORS:
             frame['report_files'] = FILES
         if script:
@@ -1574,7 +1503,7 @@ class Run:
         if node['operator'] == 'megistus.gate_repair':
             frame['repair_only'] = REPAIR
         if not enumerating:
-            # Some pinned procedures (Reaper step 5, Ada, Janus) still call Hecate themselves.
+            # Some pinned procedures (Ada, Janus) still call Hecate themselves.
             frame['no_enumeration'] = NO_ENUMERATION
         if node['operator'] in TEST_WRITERS:
             tool, english = self.testgen(), self.english(node['scope'])
@@ -1622,11 +1551,8 @@ class Run:
                 and selection.get('epochal'), 'Ada withheld dispatch')
         # Observe the actual handoff to the receiving adapter. Internal product
         # reads and independent effect judgments still belong to the recipient.
-        ticket = frame['ticket']
-        self.canary.declare(ticket, 'ada.checkpoint', site='instruction')
-        raw = self.canonical(selection)
-        self.canary.register_attempt(ticket, attempt,
-                                     {'ada.checkpoint': hashlib.sha256(raw).hexdigest()})
+        raw = json.dumps(selection, ensure_ascii=False, sort_keys=True, separators=(',', ':'),
+                         allow_nan=False).encode()
         observed = []
 
         def read_instruction():
@@ -1635,8 +1561,7 @@ class Run:
                 return json.loads(raw)
             require(not observed, 'duplicate instruction read')
             read_instruction.again = False
-            observed.append(self.canary.observe_read(ticket, 'ada.checkpoint', attempt,
-                                                     raw, site='instruction'))
+            observed.append(hashlib.sha256(raw).hexdigest())
             return json.loads(raw)
 
         frame['read_instruction'] = read_instruction
@@ -1686,7 +1611,6 @@ class Run:
                     'blank run of a different suite')
             result = dict(result, value=result.get('cases'), blank_cases=blank.get('cases'))
         frame.update(selection=selection, observation=observed[0])
-        require(not self.canary.observer_gaps, 'missing observation')
         frame['result'] = result
         if central:
             try:
@@ -1741,7 +1665,7 @@ class Run:
         """A current passing expected return: no counterexample, stall or finding."""
         if result.get('counterexample') or result.get('stall'):
             return False
-        if frame['operator'] == 'reaper.inquire' and (result.get('findings') or 'child' in frame):
+        if frame['operator'] == 'ariadne.audit' and (result.get('findings') or 'child' in frame):
             return False
         try:
             self.accept(frame, result)
@@ -2027,7 +1951,7 @@ class Run:
             witness = self.receipt(result['independent_witness'], frame, 'witness')
             require(self.state['producers'] and witness['actor'] not in self.state['producers'],
                     'examiner is not independent of the producer')
-        if op == 'reaper.inquire' and 'child' not in frame:
+        if op == 'ariadne.audit' and 'child' not in frame:
             self.reported(result)
         if op == 'horus.deliver':
             require(not self.open_findings(),
@@ -2320,8 +2244,7 @@ class Run:
             unconsumed=[], env=None, spec=None,
             session=self.directory, nodes=audit['read_nodes'](self.directory, self.state),
             doctrine=str(self.auditing) if self.auditing.exists() else None, asked=None,
-            reply=None, canaries=None, changed=None, modules=None, gate_notes={},
-            registry=audit['registry'](self.directory),
+            reply=None, changed=None, modules=None, gate_notes={},
             asked_before=bool(last and last['open']))
         asks = []
 
@@ -2648,7 +2571,7 @@ class Run:
                 eid = f"rule/{run}/{n['address']}"
                 x = receipting(self, lambda ledger: self._receipt_rule(
                     ledger, eid, ledger.book.names(n['operator'], ruled, 'execute')[len(RECEIPTS.IN):]
-                    + (['F.files', 'F.canary'] if n['operator'] == 'megistus.code' else []),
+                    + (['F.files'] if n['operator'] == 'megistus.code' else []),
                     ruled, 'execute', n['recipient']))
                 self.record_step(dict(ruled, exchange=eid),
                                  outputs[n['address']] | {'files': []})
@@ -2670,7 +2593,7 @@ class Run:
                 frame, result, review = self.gate_route(n, run, revision, context, inputs,
                                                         frame, result)
             action = review['decision']
-            if op == 'reaper.inquire' and 'child' not in context:
+            if op == 'ariadne.audit' and 'child' not in context:
                 # A finding stays open until a heal receipt closes it, whatever Ada decides.
                 for found in self.reported(result):
                     with self.lock:
@@ -2690,7 +2613,7 @@ class Run:
                 context['branch_result'] = effects[sub['address']]
             elif action == 'heal':
                 require('caller' not in context and 'branch' not in context, 'settle in existing caller')
-                settling = op == 'reaper.inquire'
+                settling = op == 'ariadne.audit'
                 if settling:
                     owned = [k for k in self.open_findings()
                              if self.state['findings'][k]['owner'] == review.get('owner')]
@@ -2728,7 +2651,7 @@ class Run:
                     raise
                 self.record_step(frame, result, judged=frame.get('judged_files'))
                 if op == 'horus.run_suite' and not (self.code_first and n['scope'] == 'ROOT'):
-                    # The run's own output is the Canary record.
+                    # The run's own output is the record.
                     record = dict(kind='suite', ticket=frame['ticket'], revision=frame['revision'],
                                   actor=result['actor'], suite=result['suite'],
                                   cases=result['cases'], blank=result['blank_cases'])
@@ -2738,22 +2661,20 @@ class Run:
                     with self.lock:
                         if result['actor'] not in self.state['producers']:
                             self.state['producers'].append(result['actor'])
-                if op == 'reaper.inquire' and 'child' in context:
-                    require(all(result.get(k) for k in self.guards['flash']) and
-                            result['owner']==context['child']['owner'] and
-                            result['original_revision']==revision, 'missing finding or grant')
-                    context['finding'] = result
+                if op == 'ariadne.audit' and 'child' in context:
+                    require(result.get('finding') and result.get('owner')==context['child']['owner']
+                            and result.get('original_revision')==revision,
+                            "no finding on the child's owner and revision")
+                    # Ariadne names the fault and never repairs; the grant is Horus's.
+                    context['finding'] = dict(result, grant=frame['ticket'])
                 if op == 'horus.flash':
                     require(result.get('revision') and result['revision']!=revision and result['revision'] not in seen,
                             'unchanged correction')
                     seen.add(revision)
                     revision = result['revision']
-                if op == 'canary.actual':
+                if op == 'reader.execute':
                     require(result.get('reader')==n['scope'][7:] and result.get('receipt'),
                             'wrong reader observation')
-                if op == 'canary.settle':
-                    require(result.get('matrix') and (n['scope']!='JOIN' or
-                            result.get('clear') is True),'unsettled population')
                 if op == 'horus.reopen':
                     require(result.get('readers') == context['child']['readers'],'reader mismatch')
                 outputs[n['address']] = result

@@ -1,6 +1,6 @@
 # Genesis parameters
 
-**Standard order is code first ([Legis](legis.md)).** Where this document names a Megistus pass or judgment before the final one, or a Reaper inquiry outside Healing, the standard order passes it by rule. Only reds in the central report are healed.
+**Standard order is code first ([Legis](legis.md)).** Where this document names a Megistus pass or judgment before the final one, or an Ariadne ruling outside Healing, the standard order passes it by rule. Only reds in the central report are healed.
 
 Inherit fields from the nearest enclosing commission or frame. Specialization must remain within granted authority. A missing applicable field holds its dependent action and leaves independent work eligible.
 
@@ -44,7 +44,7 @@ Resolve the approved revision from the commission's verified registry. The regis
 | P13 | Due, dispatched, returned, consumed, independently qualified, failed, missing, blocked, excluded, duplicate, stale, unknown and unexpected. Retain those states separately and record reason, affected scope and owner. Reconcile on settled events and when expected work is silent. |
 | P14 | Current caller/revision/lease, uncertain external effect reconciliation, duplicate suppression and immutable return evidence; distinguish legitimate repetitions by occurrence. |
 | P15 | Authorized correction and changed premise, original receipts, reverse-dependent cut and current requalification. Preserve healthy evidence and continuation when scope or allowance holds a change. |
-| P16 | Where adopted, actual Reaper inquiry on accumulated reachable failures, prospective Canary placement independently derived for every expected node-consumption occurrence; actual fires at the consuming traversal and expected/actual occurrence matrix locating missing or unexpected fires, Flash Healing using the adapter actually connected to the authorized invocation, and Tombstone qualification under their governing procedure. Record exposure, recurrence absence and independently correct recipient effect. For RHA metarepair use Frontier; Gemma only tests an authorized spawn. |
+| P16 | Where adopted, Ariadne's ruling on accumulated reachable failures, from a receipt of every reader that was expected and of every one that read, Flash Healing using the adapter actually connected to the authorized invocation, and Tombstone qualification under their governing procedure. Record exposure, recurrence absence and independently correct recipient effect. For RHA metarepair use Frontier; Gemma only tests an authorized spawn. |
 | P17 | Parent composition of current child effects, independent adverse and lawful join controls, actual consuming boundaries and qualification. Extend recursively until the root endpoint. |
 | P18 | Exact delivered bytes and observed endpoint, independent examiner results, missing duties and unresolved failures, recoverable artifacts, all material rival decisions, held continuation, owner and next deciding witness or terminal reason. |
 | P19 | Supergit semantic keys, revision digests, occurrence and attempt keys, exact receipts, bidirectional authority-to-actual-reader dependencies and invalidation. Use the pinned scheme. |

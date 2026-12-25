@@ -46,19 +46,17 @@ class LedgerTests(unittest.TestCase):
         self.assertEqual(report["self_heals_fired"], {"flash": 1})
         self.assertTrue(ledger.verify()["valid"])
 
-    def test_concurrent_records_and_canary_artifact(self):
+    def test_concurrent_records_and_an_artifact(self):
         def write(index):
             ledger = Ledger(self.ledger.directory)
             return ledger.record("observation", "run", str(index), "actual", raw=b"same")
         with ThreadPoolExecutor(max_workers=4) as pool:
             results = list(pool.map(write, range(12)))
         self.assertEqual(len({r["key"] for r in results}), 12)
-        path = self.directory / "matrix.json"
-        path.write_text(json.dumps([{"disposition": "qualified", "expected_count": 1, "actual_count": 1,
-                                    "qualified_count": 1}, {"disposition": "missing", "expected_count": 1}]))
-        self.ledger.artifact("run", path, artifact_type="canary-matrix")
-        matrix = self.ledger.report()["artifacts"][0]
-        self.assertEqual(matrix["counts"]["qualified_count"], {"known_sum": 1, "unknown_placements": 1})
+        path = self.directory / "report.json"
+        path.write_text("[]")
+        self.ledger.artifact("run", path, artifact_type="report")
+        self.assertEqual(self.ledger.report()["artifacts"][0]["bytes"], 2)
         self.assertTrue(self.ledger.verify()["valid"])
         (self.ledger.blobs / (digest(b"same") + ".bin")).write_bytes(b"tampered")
         self.assertFalse(self.ledger.verify()["valid"])

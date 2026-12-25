@@ -41,7 +41,7 @@ def read_json(path):
 # Baseline views are conveniences. The immutable event envelope admits further
 # namespaced telemetry kinds without a storage migration.
 VIEWS = {"inference": "inference", "healing": "heal", "operator": "operator",
-         "canary": "observation", "artifact": "artifact", "resource": "resource",
+         "observation": "observation", "artifact": "artifact", "resource": "resource",
          "error": "error", "metatelemetry": "metatelemetry", "decision": "decision"}
 
 
@@ -56,7 +56,6 @@ class Ledger:
             raise ValueError("Existing session manifest has no ledger; preserve it for recovery")
         self.blobs = self.directory / "supergit" / "objects"
         self.blobs.mkdir(parents=True, exist_ok=True)
-        (self.directory / "canary").mkdir(exist_ok=True)
         (self.directory / "reports").mkdir(exist_ok=True)
         ignore = self.directory / ".gitignore"
         if not ignore.exists():
@@ -188,20 +187,6 @@ class Ledger:
         raw = path.read_bytes()
         sha = digest(raw)
         data = {"type": artifact_type, "path": str(path), "sha256": sha, "bytes": len(raw)}
-        if artifact_type == "canary-matrix":
-            matrix = json.loads(raw)
-            if isinstance(matrix, dict):
-                matrix = matrix.get("rows")
-            if not isinstance(matrix, list) or not all(isinstance(row, dict) for row in matrix):
-                raise ValueError("Canary matrix must expose placement records")
-            data["placements"] = len(matrix)
-            data["dispositions"] = dict(Counter(row.get("disposition", "unknown") for row in matrix))
-            data["counts"] = {}
-            for field in ("expected_count", "actual_count", "qualified_count", "missing_count", "transport_count"):
-                counts = [row.get(field) for row in matrix]
-                measured = [value for value in counts if type(value) is int]
-                data["counts"][field] = {"known_sum": sum(measured) if measured else None,
-                                         "unknown_placements": len(counts)-len(measured)}
         return self.record("artifact", run_id, occurrence or str(path) + "/" + sha,
                            "captured", data=data, raw=raw)
 

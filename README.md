@@ -7,9 +7,9 @@ Horus is the host-independent agent who executes the Genesis control plane and s
 - [Horus agent skill](skills/horus/SKILL.md)
 - [Host-independent execution loop](skills/horus/references/agent-execution.md)
 - [Commission and return parameters](skills/horus/references/genesis-round.md)
-- [Pinned God source register](skills/horus/pin-lock.json) and [Canary/Reaper source register](skills/horus/constellation-lock.json)
+- [Pinned God source register](skills/horus/pin-lock.json)
 
-Give the agent an authorized specification and actual host tools. Horus coordinates concurrent epochs, Testgen before Featuregen, Git and Supergit evidence, Canary observation, Reaper diagnosis, Flash Healing, Wright Brothers deferral and root qualification. Cloud and local agents apply the same operating instructions.
+Give the agent an authorized specification and actual host tools. Horus coordinates concurrent epochs, Testgen before Featuregen, Git and Supergit evidence, reader receipts, Ariadne's diagnosis, Flash Healing, Wright Brothers deferral and root qualification. Cloud and local agents apply the same operating instructions.
 
 The optional [portable ledger utility](utilities/chiron-ledgers/SKILL.md) demonstrates deterministic local storage. Its availability does not determine whether Horus can act.
 

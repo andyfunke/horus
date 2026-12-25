@@ -1,7 +1,7 @@
 """Contract receipts: one record for each contract in force on each exchange.
 
 An exchange is one handoff. Horus opens it, judges its contracts from what it observed, and closes
-it, which writes one line per contract to the canary box. A contract nobody judged reads HOLD,
+it, which writes one line per contract to the receipt log. A contract nobody judged reads HOLD,
 never PASS. Receipts record only: nothing here raises into the run or changes what it does.
 The contract list and every position's reply contract are Legis's references/contracts.json.
 """
@@ -21,7 +21,7 @@ LOVELACE = dict(select=('L.select', 'L.disposition'), review=('L.decision', 'L.d
 UNCHECKED = ('R.noenum', 'R.rules', 'C.frozen', 'audit.delivered', 'chiron.guards')
 BASIS = {'IN.tools': 'host', 'R.bound': 'word', 'R.current': 'word', 'A.author': 'word',
          'G.judgments': 'word', 'suite.green': 'word', 'suite.blank_red': 'word',
-         'canary.reader': 'word', 'canary.matrix': 'word', 'L.select': 'word', 'L.admit': 'word',
+         'reader.observed': 'word', 'L.select': 'word', 'L.admit': 'word',
          'G.records': 'record', 'born.marks': 'rail',
          'report.complete': 'record', 'report.green': 'record', 'exam.witness': 'record',
          'deliver.effect': 'record', 'arch.coverage': 'record', 'P.input': 'parallax',
@@ -185,8 +185,6 @@ class Ledger:
             return HOLD, 'passed by rule', 'rule'
         if name in UNCHECKED:
             return HOLD, 'no check exists', 'none'
-        if name == 'F.canary':
-            return HOLD, 'the step was not recorded', 'none'
         return HOLD, 'not reached', 'none'
 
     def close(self, x):
@@ -436,21 +434,15 @@ def findings(ledger, host, frame, reply):
     return PASS, None
 
 
-def grant(ledger, host, frame, reply):
-    return outcome(all(reply.get(k) for k in host.guards['flash'])
-                   and reply.get('owner') == frame['child']['owner']
+def finding(ledger, host, frame, reply):
+    return outcome(bool(reply.get('finding')) and reply.get('owner') == frame['child']['owner']
                    and reply.get('original_revision') == frame.get('revision'),
-                   'missing finding or grant, or not the child\'s owner and revision')
+                   'no finding, or not the child\'s owner and revision')
 
 
 def reader(ledger, host, frame, reply):
     return outcome(reply.get('reader') == frame['scope'][7:] and bool(reply.get('receipt')),
                    'wrong reader observation')
-
-
-def matrix(ledger, host, frame, reply):
-    return outcome(bool(reply.get('matrix')) and (frame['scope'] != 'JOIN'
-                   or reply.get('clear') is True), 'unsettled population')
 
 
 def readers(ledger, host, frame, reply):
@@ -469,8 +461,8 @@ JUDGES = {'A.author': author, 'F.files': files,
           'suite.independent': independent, 'report.complete': report_complete,
           'report.green': report_green, 'exam.witness': exam_witness,
           'exam.independent': exam_independent, 'deliver.no_findings': no_findings,
-          'deliver.effect': effect, 'reaper.findings': findings, 'reaper.grant': grant,
-          'canary.reader': reader, 'canary.matrix': matrix, 'reopen.readers': readers,
+          'deliver.effect': effect, 'audit.findings': findings, 'audit.finding': finding,
+          'reader.observed': reader, 'reopen.readers': readers,
           'rejoin.caller': caller}
 
 

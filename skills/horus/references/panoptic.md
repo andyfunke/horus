@@ -1,6 +1,6 @@
 # Parallax in Horus
 
-Horus owns the observation boundary. Legis still orders work, Ada consumes continuations, Canary supplies observations and the examiner remains independent. The [recursive proof and falsifiers](https://github.com/andyfunke/parallax/blob/bb21150b66adde9da99857d5bbfa6dabb76c70ed/PROOF.md) explain which joins require separate witnesses.
+Horus owns the observation boundary. Legis still orders work, Ada consumes continuations, Horus's receipts supply observations and the examiner remains independent. The [recursive proof and falsifiers](https://github.com/andyfunke/parallax/blob/bb21150b66adde9da99857d5bbfa6dabb76c70ed/PROOF.md) explain which joins require separate witnesses.
 
 ## Runtime
 
