@@ -2161,7 +2161,7 @@ class Run:
         return True
 
     def audit_stalls(self):
-        """Call Ariadne once for each distinct stall, which includes a red the spot heals did not
+        """Call Ariadne once for each distinct stall, which includes a red that healing did not
         clear and an edited gate. Unchanged evidence is not asked about again. One stall that
         fails never stops the others."""
         # Only a host that binds her worker has her on the run; without one nothing changes.
