@@ -856,7 +856,7 @@ class Run:
         held = getattr(self.local, 'seat', None)
         if held is None:
             seat = self.queue.wait(job)
-            held = self.local.seat = dict(id=seat, job=job, turn=0, wrote=0)
+            held = self.local.seat = dict(id=seat, job=job, turn=0)
             with self.lock:
                 self.state['seats'] = max(self.state['seats'], int(seat.rpartition('-')[2]))
         held['turn'] += 1
@@ -867,7 +867,7 @@ class Run:
         """The agent is free for another job. One whose job is not done never gets it back."""
         held, self.local.seat = getattr(self.local, 'seat', None), None
         if held:
-            self.queue.give(held['job'], held['id'], done, held['wrote'] or None)
+            self.queue.give(held['job'], held['id'], done)
 
     def same_agent(self, frame, reply, row):
         """The host ran this step with the agent it was given; one whose process died started anew."""
@@ -878,10 +878,7 @@ class Run:
         if why:
             self.queue.lose(name, str(why))
             self.note(f"{agent['job']}: {name} started again: {why}"[:300])
-        used = reply.get('usage')
         with self.lock:
-            if getattr(self.local, 'seat', None) and isinstance(used, dict):
-                self.local.seat['wrote'] += used.get('output') or 0
             taken = self.state['agents'].setdefault(agent['job'], [])
             if name not in taken:
                 taken.append(name)
@@ -1560,7 +1557,7 @@ class Run:
         frame['read_instruction'] = read_instruction
         if self.owned(node):
             agent = frame['agent'] = self.sit(node, node.get('task'))
-            frame['overflow'] = lambda written: self.queue.overflows(agent['job'], written)
+            frame['overflow'] = lambda written, landed=False: self.queue.overflows(agent['job'], written, landed)
         self.local.ticket = frame['ticket']
         judged = self.judged(frame) if node.get('gate') else None
         before = self.judged_files(frame) if node.get('gate') else None
@@ -2622,7 +2619,7 @@ class Run:
             self.queue.add(node['task'], nodes, (), writes)
             frame, result = self.step(node, context)
             seat = frame['agent']['id']
-            why = 'cut off: it wrote more than the longest healer that came to an end' \
+            why = 'cut off: it wrote more without a finished change than any other healer' \
                 if result.get('overflow') and not result.get('files') else None
             if not why:
                 require(tests or result.get('actor'), 'unnamed healer')

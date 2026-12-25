@@ -22,7 +22,7 @@ class Queue:
         self.rule, self.clock, self.first = rule, clock, first      # agents named by an earlier start
         self.turn = threading.Condition(threading.RLock())
         self.jobs, self.seats, self.granted = {}, {}, {}
-        self.wrote, self.seen, self.peak, self.began = {}, None, 0, None
+        self.stretch, self.seen, self.peak, self.began = {}, None, 0, None
 
     # what there is to do
 
@@ -31,7 +31,7 @@ class Queue:
         with self.turn:
             self.jobs.setdefault(job, dict(
                 tier=job.split('/')[0], nodes=frozenset(nodes), needs=tuple(needs), locks=frozenset(locks), state='known',
-                ready=None, start=None, end=None, why=None, work=0.0, turns=0, agents=[]))
+                ready=None, start=None, end=None, why=None, work=0.0, turns=0, landed=False, agents=[]))
 
     def length(self, job):
         tier = self.jobs[job]['tier']
@@ -117,16 +117,13 @@ class Queue:
                                 came=self.clock(), lost=[], work=0.0, nothing_ready=0.0, not_allowed=0.0)
         return name
 
-    def give(self, job, seat, done=True, wrote=None):
+    def give(self, job, seat, done=True):
         """The agent is free again. A job not done may be asked again; this agent never gets it back."""
         with self.turn:
             self._tick()
             row, now = self.jobs[job], self.clock()
             row.update(state='done' if done else 'known', end=now)
             self.seats[seat].update(job=None, since=now)
-            if done and wrote:
-                tier = row['tier']
-                self.wrote[tier] = max(wrote, self.wrote.get(tier, 0))
             self.turn.notify_all()
 
     def finish(self, job):
@@ -144,15 +141,20 @@ class Queue:
             self.width = max(1, min(width, self.agents))
             self.turn.notify_all()
 
-    def overflows(self, job, written):
-        """Whether an agent wrote more since its last finished piece than the longest job of its tier
-        that ended by itself needed in all. Asked only once more of them have ended than still run:
-        until then the longest is not known."""
+    def overflows(self, job, written, landed=False):
+        """Whether an agent has written, thinking included, more since its last finished piece than any
+        agent of its tier did before one of its own. `landed`: it has just finished one, so its stretch
+        counts from now on. Answered only once more agents of the tier have finished a piece than are at
+        work without one: until then nobody knows what a normal stretch is."""
         tier = job.split('/')[0]
         with self.turn:
-            ended = [j for j in self.jobs.values() if j['state'] == 'done' and j['tier'] == tier and j['turns']]
-            running = [j for j in self.jobs.values() if j['state'] == 'running' and j['tier'] == tier]
-            return len(ended) > len(running) and written > self.wrote.get(tier, math.inf)
+            if landed:
+                self.jobs[job]['landed'] = True
+                self.stretch[tier] = max(written, self.stretch.get(tier, 0))
+                return False
+            mine = [j for j in self.jobs.values() if j['tier'] == tier]
+            return (sum(j['landed'] for j in mine) > sum(j['state'] == 'running' and not j['landed'] for j in mine)
+                    and written > self.stretch.get(tier, math.inf))
 
     # the record
 
@@ -184,7 +186,7 @@ class Queue:
                                   idle_not_allowed=round(r['not_allowed'], 3)) for s, r in self.seats.items()},
                 by_job={n: dict(ready=j['ready'], start=j['start'], end=j['end'], waited_for=j['why'],
                                 agents=j['agents']) for n, j in handed.items()},
-                longest_written=dict(self.wrote),
+                longest_stretch=dict(self.stretch),
                 needed_per_epoch=self.needed(epochs) if epochs else None)
 
     def needed(self, epochs):
