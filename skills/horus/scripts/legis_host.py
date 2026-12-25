@@ -2574,7 +2574,7 @@ class Run:
         self.local.ticket, self.local.address = None, node['address']
         try:
             return self.perform(node, run, revision, context, {})[:2]
-        except Hold:
+        except Exception:
             with self.lock:
                 self.state['active'].pop(self.local.ticket, None)
                 self.save()
@@ -2597,7 +2597,7 @@ class Run:
                         self.record_step(frame, result)
                         self.retire(frame, result, 'ruling')
                     return ruling, None
-                except Hold as error:
+                except Exception as error:
                     if str(error) in why:           # the same again: nothing new to ask
                         return None, f'no usable ruling: {error}'
                     why.add(str(error))
@@ -2628,8 +2628,8 @@ class Run:
                 require(tests or result.get('actor'), 'unnamed healer')
                 why = self.land(frame, result, job, rows, tests)
                 stayed = why is None
-        except Hold as error:
-            why = str(error)
+        except Exception as error:              # a healer that is lost is a try that brought nothing
+            why = str(error) if isinstance(error, Hold) else f'{type(error).__name__}: {error}'
         finally:
             self.stand()
             with self.lock:
