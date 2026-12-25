@@ -19,6 +19,8 @@ SETTINGS = dict(
     receipts=True,              # one contract receipt per contract per exchange; records only
     # Code first, run tests: paper gates are advisory, one report judges, only reds cost a model.
     code_first=True,
+    # A scope whose specification has rows goes to the mechanical Testgen first. False: the English one alone.
+    mechanical=True,
     stall_seconds=None,         # for a host that cannot tell whether its worker is alive: silence that means it is not
     silent_seconds=900,         # silence after which a ticket is marked silent for the reader; stops nothing
     # A worker may hold these tools and no others, under whichever names its host uses.
@@ -264,6 +266,7 @@ def module(path):
 
 RECEIPTS = _load_receipts()
 SCHEDULER = SimpleNamespace(**module(ROOT / 'scripts' / 'scheduler.py'))
+TWO = SimpleNamespace(**module(ROOT / 'scripts' / 'two_testgens.py'))
 
 
 def receipting(host, step, *args):
@@ -278,7 +281,8 @@ def receipting(host, step, *args):
         return None
 
 
-class Run:
+class Run(TWO.TwoTestgens):
+    need = staticmethod(require)
     RateLimit = RateLimit
     Busy = Busy
 
@@ -576,8 +580,14 @@ class Run:
                 node['tampered'] = tampered
             written = {} if judged or status == 'failed' and not result.get('files') else \
                 self.named_files(frame['operator'], result)
-            for path, sha in written.items():
+            for path, sha in list(written.items()):
                 old = self.state['owned'].get(path)
+                if old and old.get('testgen') and not frame.get('tool'):     # not English's to change
+                    if sha != old['sha']:
+                        Path(path).write_bytes((self.store/old['sha']).read_bytes())
+                        self.note('a mechanical test file was changed, put back: ' + path)
+                    del written[path]
+                    continue
                 if old:
                     inputs.append(self.file_key(path, old['sha'], frame.get('scope')))
                     if not any(p['step'] == old['step'] for p in node['from']) \
@@ -593,6 +603,8 @@ class Run:
             for path, sha in written.items():
                 self.state['owned'][path] = dict(sha=sha, step=step, scope=frame.get('scope'),
                                                  operator=frame['operator'])
+                if frame.get('tool'):
+                    self.state['owned'][path]['testgen'] = frame['tool']
             self.save()
 
     def record_refusal(self, frame, result):
@@ -1167,6 +1179,12 @@ class Run:
     def send(self, actor, op, request, row):
         """Queue for a slot; retry the same ticket only when nothing was sent."""
         pause = 1
+        if request.get('tool') == 'mechanical':      # the runner's idle processors, no agent's place
+            row['start'] = time.time()
+            try:
+                return self.dispatch(actor, op, {k: v if callable(v) else copy.deepcopy(v) for k, v in request.items()})
+            finally:
+                row['end'] = time.time()
         while True:
             with self.slots:
                 self.waiting += 1
@@ -1416,7 +1434,7 @@ class Run:
         """The names a sentence may cite: the rules and rows of this scope's own slice."""
         if not self.packets:
             return []
-        return list(dict.fromkeys(name for name, _ in self.slice_for(scope)['lines']))
+        return list(dict.fromkeys(name for name, _ in self.slice_for(scope)['lines'])) + self.extra_names(scope)
 
     def cases(self, node, result):
         """Load the English suite and hand on a reference. On the second pass only the sentences that were turned back are replaced."""
@@ -1430,6 +1448,8 @@ class Run:
             if self.turned(node['address']):
                 before = self.read(self.state['case_lists'][scope])
                 tree = tool['second'](before['tree'], tree, self.turned(node['address']))
+            elif self.by_rows(scope):
+                tree = self.with_rows(scope, tree)
             found = tool['checked'](tree)
             require(any(True for _ in tool['leaves'](found)), 'no sentence in the suite')
         except (ValueError, TypeError, AttributeError) as error:
@@ -1469,7 +1489,7 @@ class Run:
                         for k, v in context.items()})
         if self.packets:
             frame['slice'] = self.slice_for(node['scope'])
-        script = self.book['operators'].get(node['operator'], {}).get('script')
+        script = 'mechanical.py' if node.get('tool') else self.book['operators'].get(node['operator'], {}).get('script')
         again = node.pop('mend', None) or self.turned(node['address'])
         if again:
             frame['turned_back'] = again
@@ -1488,17 +1508,19 @@ class Run:
         self.local.address = node['address']
         if enumerating:
             frame['spec_lines'] = self.spec_lines(node['scope'])
+            if not again and self.owed(node['scope']):
+                frame['open_rows'] = self.owed(node['scope'])
         if node.get('gate'):
             frame['read_only'] = READ_ONLY
         if not enumerating:
             # Some pinned procedures (Ada, Janus) still call Hecate themselves.
             frame['no_enumeration'] = NO_ENUMERATION
-        if node['operator'] in TEST_WRITERS:
+        if node['operator'] in TEST_WRITERS and not node.get('tool'):
             tool, english = self.testgen(), self.english(node['scope'])
-            marks = tool['words'](english)
+            marks, kept = self.words(english), self.kept_numbers(node['scope'])
             frame['sentences'] = [dict({k: s[k] for k in tool['FIELDS'] if s.get(k)}, number=number)
                                   for number, s in english['sentences'].items()
-                                  if tool['admitted'](marks[number])
+                                  if tool['admitted'](marks[number]) and number not in kept
                                   and (not node.get('part') or number in {m['number'] for m in again.values()})]
         if node['operator'] == 'horus.run_suite':
             tested = self.tested(node['scope'])
@@ -1555,14 +1577,15 @@ class Run:
             return json.loads(raw)
 
         frame['read_instruction'] = read_instruction
-        if self.owned(node):
+        if self.owned(node) and not node.get('tool'):
             agent = frame['agent'] = self.sit(node, node.get('task'))
             frame['overflow'] = lambda written, landed=False: self.queue.overflows(agent['job'], written, landed)
         self.local.ticket = frame['ticket']
         judged = self.judged(frame) if node.get('gate') else None
         before = self.judged_files(frame) if node.get('gate') else None
         kept = {p: Path(p).read_bytes() for p, sha in (before or {}).items() if sha}
-        result = self.invoke(node['recipient'], node['operator'], frame, 'execute')
+        result = self.by_runner(node, frame) if node.get('tool') else \
+            self.invoke(node['recipient'], node['operator'], frame, 'execute')
         ledger = getattr(self, 'receipts', None)
         x = ledger and ledger.of(frame['ticket'], 'execute')
 
@@ -1591,7 +1614,7 @@ class Run:
         del frame['read_instruction']
         frame.pop('overflow', None)
         require(len(observed)==1, 'recipient skipped instruction')
-        if enumerating:
+        if enumerating and not node.get('tool'):
             result = dict(result, value=self.cases(node, result))
         if node['operator'] == 'horus.run_suite' and not central:
             # The same suite again with the public entry blanked; it has to notice.
@@ -1612,6 +1635,7 @@ class Run:
         frame['result'] = result
         if central:
             if not node.get('only'):
+                self.check_built_again(node)
                 try:
                     self.judge_report(frame, result)  # a red report goes to Healing: no decision to take
                 except Hold as error:
@@ -1696,6 +1720,9 @@ class Run:
             if dropped:
                 self.state['jobs'].pop(key.split('/')[0], None)
             self.state['saved'].pop(key, None)
+            if key.startswith('Testgen/'):
+                for held in ('route', 'mechanical', 'switched', 'built'):
+                    self.state.get(held, {}).pop(key.split('/', 1)[1], None)
             for held in ('turned_back', 'cut'):             # a lane run afresh has both passes again
                 for address in [a for a in self.state.get(held, {}) if a.rsplit('/', 1)[0] == key]:
                     del self.state[held][address]
@@ -1713,9 +1740,11 @@ class Run:
         """horus.born, done by Horus itself. After Hecate it reads the sentences, after Megistus the
         tests. Returns (result, again): `again` sends the lane back to the writer, once for what was
         turned back, and after a cut for what is missing."""
+        if outputs[before['address']].get('tool'):
+            return self.rows_gate(node, before, run, revision, outputs)
         scope, tool = node['scope'], self.testgen()
         writer, english = before['operator'], self.english(scope)
-        words = tool['words'](english)
+        words = self.words(english)
         frame = dict(node, run=run, revision=revision, ticket=uuid4().hex)
         with self.lock:
             key = run + '/' + node['address']
@@ -1737,6 +1766,7 @@ class Run:
                 require(again or len(back) < len(words), 'no sentence was admitted for ' + scope)
                 body = dict(kind='sentences', scope=scope, suite=english['source'], marks=words)
             else:
+                self.close_rows(node, scope, writer, english)
                 body, back = self.read_tests(scope, writer, english, words, frame)
                 again = bool(back) and (self.unfinished(before['address'], sum(
                     m['verdict'] == 'ADMITTED' for m in body['marks'])) if cut else first)
@@ -1771,6 +1801,25 @@ class Run:
             self.save()
         return result, again
 
+    def gate_frame(self, node, run, revision, attempt):
+        """(frame, settle) of a gate step Horus does itself: settle(result, why) closes its receipt and records it."""
+        frame = dict(node, run=run, revision=revision, ticket=uuid4().hex, attempt=attempt)
+        x = receipting(self, lambda ledger: self._receipt_rule(
+            ledger, f"{frame['ticket']}/execute", ['R.run', 'born.marks'], frame, 'execute', 'horus', frame['ticket']))
+        if x is not None:
+            x.mode = 'script'
+
+        def settle(result, why):
+            receipting(self, RECEIPTS.Ledger.judge, x, 'R.run', 'PASS')
+            receipting(self, RECEIPTS.Ledger.judge, x, 'born.marks', 'FAIL' if why else 'PASS', why)
+            self.record_step(frame, result, status='rejected' if why else 'settled')
+            receipting(self, RECEIPTS.Ledger.close, x)
+            with self.lock:
+                self.state['history'].append([run, node['address'], frame['ticket'],
+                                              'to English' if why else 'rule', result['evidence']])
+                self.save()
+        return frame, settle
+
     def read_tests(self, scope, writer, english, words, frame, files=None):
         """(the gate record, what is turned back) for the tests on disk now."""
         tool = self.testgen()
@@ -1785,7 +1834,10 @@ class Run:
         require(all(self.file_sha(p) == o['sha'] for p, o in owners.items()),
                 'TestGen file changed after the writer returned')
         try:
-            marks = tool['code'](english, files)
+            rows = [p for p in files if owners[p].get('testgen')]
+            marks = tool['code'](english, [p for p in files if p not in rows])
+            if rows:
+                marks.update(self.rows_marks(scope, rows))
         except (OSError, UnicodeError) as error:
             raise Hold(f'unreadable test file in {scope}: {error}') from error
         good = {m['sentence'] for m in marks.values() if tool['admitted'](m)}
@@ -1810,6 +1862,12 @@ class Run:
                    for name, m in sorted(marks.items())],
             open=[dict(number=n, title=english['sentences'][n]['title'],
                        case=english['sentences'][n]['case'], why=said[n]) for n in missing])
+        if rows:
+            through, left = self.rows_open(scope, english, words, marks)
+            back.update({t: r for t, r in through.items() if t not in back})
+            body['open'] += left
+            body['testgens'] = {t: 'mechanical' if m['sentence'] in self.kept_numbers(scope) else 'english'
+                                for t, m in sorted(marks.items())}
         return body, back
 
     def keep_tests(self, scope, writer, body, frame, value):
@@ -1839,7 +1897,7 @@ class Run:
         english = self.english(scope)
         frame = dict(address=held['value']['address'].removesuffix('/born'), ticket=held['ticket'],
                      revision=held['revision'])
-        body, _ = self.read_tests(scope, held['writer'], english, self.testgen()['words'](english),
+        body, _ = self.read_tests(scope, held['writer'], english, self.words(english),
                                   frame, held['files'])
         try:
             old, stored = self.read(held['value']), self.read(held['archimedes'])
@@ -2322,7 +2380,8 @@ class Run:
                 outputs[n['address']] = result
                 pos += 1
                 if again:                       # the writer mends or finishes what is named
-                    pos -= 2
+                    pos = next(i for i, n in enumerate(nodes) if n['operator'] == 'hecate.enumerate') \
+                        if result.get('to_english') else pos - 2
                     for old in nodes[pos:]:
                         outputs.pop(old['address'], None)
                 keep()
@@ -2341,7 +2400,17 @@ class Run:
                 pos += 1
                 keep()
                 continue
+            n = self.mechanical_node(n)
             frame, result, review = self.perform(n, run, revision, context, inputs)
+            if n.get('tool') and result.get('error'):       # the deadman's switch: English takes the whole scope
+                self.record_step(frame, dict(result, files=[]), status='failed')
+                self.retire(frame, result, 'to English')
+                self.to_english(n['scope'], 'mechanical Testgen failed: ' + result['error'])
+                pos = next(i for i, m in enumerate(nodes) if m['operator'] == 'hecate.enumerate')
+                for old in nodes[pos:]:
+                    outputs.pop(old['address'], None)
+                keep()
+                continue
             cut = bool(result.get('overflow')) and op not in TEST_WRITERS
             if cut:                             # the finished pieces stay, a fresh agent takes the rest
                 again = op != 'megistus.lower_plan' and self.unfinished(
@@ -2654,6 +2723,8 @@ class Run:
         require(held, 'no frozen tests for ' + scope)
         mark = next((m for m in self.read(held['value'])['marks'] if m['test'] == row['test']), None)
         require(mark and mark['sentence'], 'its test lowers no sentence: ' + row['test'])
+        require(mark['sentence'] not in self.kept_numbers(scope),
+                'its test came from a row by rule, so the row would have to change: ' + row['test'])
         node, number = self.outside(held['writer'], scope, 'Testgen', part=True, mend={row['test']: dict(
             test=row['test'], number=mark['sentence'], why=[ruling['why']])})
         job.update(test=row['test'], feature=row['feature'], born=scope)
@@ -2881,6 +2952,8 @@ class Run:
         done = False
         try:
             results = self.lane(nodes, run, revision, context, saved=key)
+            if key.startswith('Build/card:'):
+                self.check_built(nodes[0]['scope'], nodes[-1])
             done = True
         except Fault as fault:
             try:
@@ -3033,10 +3106,14 @@ class Run:
                     # While lanes run, only those of one epoch or one handoff start beside them.
                     chain = {*self.execution['follows'], *self.execution['follows'].values()}
                     early = bool(flying) and job in chain
+                    pending = [job + '/' + s for s, some in lanes[job].items() if not (
+                        job + '/' + s in waiting or job + '/' + s in self.state['deferred'] or self.done(some))]
                     for scope, nodes in lanes[job].items():
                         key = job + '/' + scope
+                        rows = job == 'Testgen' and scope == 'ROOT' and self.undecided(scope)
                         if key in waiting or key in self.state['deferred'] or self.done(nodes) \
-                                or key in flying.values() or (early and ':' not in scope):
+                                or key in flying.values() or (early and ':' not in scope and not rows) \
+                                or rows and self.waits_for_rows(job, scope, pending):
                             continue
                         if scope == 'CUT':
                             # Settle starts once every lane it waits on is terminal.
