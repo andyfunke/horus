@@ -33,15 +33,17 @@ class Queue:
                 tier=job.split('/')[0], nodes=frozenset(nodes), needs=tuple(needs), locks=frozenset(locks), state='known',
                 ready=None, start=None, end=None, why=None, work=0.0, turns=0, landed=False, agents=[]))
 
-    def length(self, job):
-        tier = self.jobs[job]['tier']
-        done = [j['work'] for j in self.jobs.values()
-                if j['state'] == 'done' and j['turns'] and j['tier'] == tier]
-        return statistics.median(done) if done else self.rule['seconds'][tier]
+    def lengths(self):
+        """What a job of each tier takes: the middle one of those that ended, before that Legis's figure."""
+        done = {}
+        for j in self.jobs.values():
+            if j['state'] == 'done' and j['turns']:
+                done.setdefault(j['tier'], []).append(j['work'])
+        return dict(self.rule['seconds'], **{tier: statistics.median(all_) for tier, all_ in done.items()})
 
     def chains(self):
         """For every open job, its own length and that of the longest chain waiting behind it."""
-        behind, found = {}, {}
+        behind, found, length = {}, {}, self.lengths()
         for name, job in self.jobs.items():
             for need in job['needs']:
                 behind.setdefault(need, []).append(name)
@@ -49,7 +51,7 @@ class Queue:
         def chain(name):
             if name not in found:
                 found[name] = 0
-                found[name] = self.length(name) + max(map(chain, behind.get(name, ())), default=0)
+                found[name] = length[self.jobs[name]['tier']] + max(map(chain, behind.get(name, ())), default=0)
             return found[name]
         return {name: chain(name) for name, job in self.jobs.items() if job['state'] != 'done'}
 
