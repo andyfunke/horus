@@ -26,7 +26,7 @@ SETTINGS = dict(
     provider_retry_limit=5,     # provider-limit retries of one send
     case_limit=40,              # sentences kept in one English suite
     case_bytes=24_000,          # size of the kept suite
-    swarm_floor=None,           # the width from the start; None is one agent for every epoch
+    swarm_floor=None,           # the width from the start; None is one slot for every epoch
     swarm_ceiling=None,         # the most that run at once; None is every epoch, and 28 at least
     # A worker may hold these tools and no others, under whichever names its host uses.
     shell_tools=('shell', 'Bash'),
@@ -63,9 +63,11 @@ EDITORS = ('horus.wire', 'megistus.gate_repair', 'horus.flash')
 # Positions that hand back product code: canaries are laid in every file they name.
 CANARIED = ('megistus.lower_code', 'megistus.code', 'horus.wire', 'megistus.gate_repair',
             'horus.flash')
-# One agent owns an epoch: every step in which its suite, its tests and its code are made.
+# Three tiers of epochs. One agent owns one epoch of one tier: every step in which its suite and
+# tests, its plan and code, or the wire of its handoff are made.
+TIERS = dict(Testgen='testgen', Build='featuregen', Wiring='wiring')
 OWNED = ('hecate.enumerate', 'megistus.testgen', 'megistus.root_integration_testgen',
-         'megistus.lower_plan', 'megistus.lower_code')
+         'megistus.lower_plan', 'megistus.lower_code', 'horus.wire')
 JUDGE_FROM = ('Judge once, from the report and the hash keys. Open a test or a file only for a row '
               'the report leaves in doubt. Do not reread every test.')
 FAULTS = ('fault', 'branch', 'caller', 'child', 'counterexample', 'repair', 'finding')
@@ -904,20 +906,23 @@ class Run:
                 self.state['spend']['tokens'] += used - row['charged']
                 row.update(usage={k: usage[k] for k in ('input', 'output')}, charged=used)
 
-    # One whole agent owns one epoch. The host starts it at the epoch's first step and continues
-    # the same one at every later step; Horus holds a step done by anyone else.
+    # One agent owns one epoch of one tier. The host starts it at the first step there and continues
+    # the same one at the later steps; Horus holds a step done by anyone else, or by an agent that
+    # has worked on anything else: the one who wrote the tests never writes the code.
 
     @staticmethod
     def owned(node):
-        return node.get('job') in ('Testgen', 'Build') and node['operator'] in OWNED
+        return node.get('job') in TIERS and node['operator'] in OWNED
 
-    def epoch_agent(self, scope):
+    def epoch_agent(self, node):
+        tier, scope = TIERS[node['job']], node['scope']
         with self.lock:
-            held = self.state.setdefault('agents', {}).get(scope)
-        return dict(epoch=scope, id=held and held['id'], turn=len(held['tickets']) + 1 if held else 1)
+            held = self.state.setdefault('agents', {}).get(f'{tier}/{scope}')
+        return dict(epoch=scope, tier=tier, id=held and held['id'], turn=len(held['tickets']) + 1 if held else 1)
 
     def same_agent(self, frame, reply, row):
-        epoch, name = frame['agent']['epoch'], reply.get('agent')
+        tier, scope = frame['agent']['tier'], frame['agent']['epoch']
+        epoch, name = f'{tier}/{scope}', reply.get('agent')
         require(isinstance(name, str) and name, 'the host did not say which agent did ' + frame['address'])
         with self.lock:
             agents = self.state['agents']
@@ -933,7 +938,7 @@ class Run:
                 held['id'] = name
                 self.note(f'{epoch}: its agent was replaced: {why}'[:300])
             held['tickets'].append(frame['ticket'])
-            row['agent'], row['epoch'] = name, epoch
+            row.update(agent=name, epoch=scope, tier=tier)
             self.save()
 
     def swarm(self):
@@ -946,7 +951,8 @@ class Run:
         for _, step in marks:
             now += step
             peak = max(peak, now)
-        return dict(epochs=len(agents), agents=sum(1 + len(a['lost']) for a in agents.values()),
+        tiers = [e.split('/')[0] for e in agents]
+        return dict(epochs={t: tiers.count(t) for t in TIERS.values() if t in tiers}, agents=sum(1 + len(a['lost']) for a in agents.values()),
                     replaced=sum(len(a['lost']) for a in agents.values()), at_once=peak)
 
     def permit(self, actor, op):
@@ -958,7 +964,7 @@ class Run:
         held = self.tools(actor, op) if self.tools else None
         require(isinstance(held, (list, tuple, set, frozenset)), 'tools not reported for ' + op)
         allowed = set(self.settings['file_tools'])
-        # An epoch's agent keeps one set of tools from its first step to its last.
+        # An agent that owns an epoch keeps one set of tools from its first step to its last.
         if op in self.settings['shell_operators'] or op in OWNED:
             allowed |= set(self.settings['shell_tools'])
         declared = self.binding.get(op, {}).get('tools')
@@ -1635,7 +1641,7 @@ class Run:
 
         frame['read_instruction'] = read_instruction
         if self.owned(node):
-            frame['agent'] = self.epoch_agent(node['scope'])
+            frame['agent'] = self.epoch_agent(node)
         judged = self.judged(frame) if node.get('gate') else None
         before = self.judged_files(frame) if node.get('gate') else None
         result = self.invoke(node['recipient'], node['operator'], frame, 'execute')
@@ -2993,7 +2999,7 @@ class Run:
             with self.lock:
                 found = self.state['swarm'] = self.swarm()
                 self.save()
-            self.note(f"swarm: {found['epochs']} epochs, {found['agents']} agents, "
+            self.note(f"swarm: {' '.join(f'{t} {n}' for t, n in found['epochs'].items())}, {found['agents']} agents, "
                       f"{found['at_once']} at work at once")
             receipting(self, RECEIPTS.Ledger.flush)
 
