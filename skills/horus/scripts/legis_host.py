@@ -903,6 +903,7 @@ class Run:
             scope = 'ROOT' if name == 'ROOT' else 'card:' + name
             self.testgen_current(scope)
             mark = self.state['born'][scope]
+            require(not mark['open'], f"open sentences in {scope}: {', '.join(mark['open'])}")
             proof = self.read(mark['archimedes'])
             FALSE_BATTERY.check_scope(scope, proof, mark['ticket'], mark['revision'])
             proofs[scope] = mark['archimedes']
