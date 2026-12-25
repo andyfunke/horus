@@ -35,7 +35,7 @@ Read [the execution procedure](references/agent-execution.md) and [the commissio
 
 ## Swarm delivery and final wire-together epoch
 
-Follow [the swarm delivery contract](references/swarm-delivery.md). Dispatch as many independently eligible epoch workers as the host's actual authorized capacity permits. Freeze common runtime port contracts and root integration Testgen before Featuregen. Every qualified worker returns its exact branch commit, tests, actual artifact and concrete provided/required ports with registrations, subscriptions and return obligations. Horus then executes a distinct final integration epoch, merging accepted branches, wiring each producer to its actual recipient, constructing the complete wire matrix and executing independent root controls. Reaper returns any failed interface to the responsible epoch; Canary and Megistus qualify the actual wiring.
+Follow [the swarm delivery contract](references/swarm-delivery.md). Give each epoch one whole agent of its own, from its English suite to its code, and run as many side by side as the host's actual authorized capacity permits. Freeze common runtime port contracts and root integration Testgen before Featuregen. Every qualified worker returns its exact branch commit, tests, actual artifact and concrete provided/required ports with registrations, subscriptions and return obligations. Horus then executes a distinct final integration epoch, merging accepted branches, wiring each producer to its actual recipient, constructing the complete wire matrix and executing independent root controls. Reaper returns any failed interface to the responsible epoch; Canary and Megistus qualify the actual wiring.
 
 ## 3. Close the round
 

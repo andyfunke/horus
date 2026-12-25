@@ -26,8 +26,8 @@ SETTINGS = dict(
     provider_retry_limit=5,     # provider-limit retries of one send
     case_limit=40,              # sentences kept in one English suite
     case_bytes=24_000,          # size of the kept suite
-    swarm_floor=4,              # the standard width: this many run whenever this many are ready
-    swarm_ceiling=28,           # the most the swarm scales up to
+    swarm_floor=None,           # the width from the start; None is one agent for every epoch
+    swarm_ceiling=None,         # the most that run at once; None is every epoch, and 28 at least
     # A worker may hold these tools and no others, under whichever names its host uses.
     shell_tools=('shell', 'Bash'),
     file_tools=('filesystem', 'Read', 'Write', 'Edit'),
@@ -63,6 +63,9 @@ EDITORS = ('horus.wire', 'megistus.gate_repair', 'horus.flash')
 # Positions that hand back product code: canaries are laid in every file they name.
 CANARIED = ('megistus.lower_code', 'megistus.code', 'horus.wire', 'megistus.gate_repair',
             'horus.flash')
+# One agent owns an epoch: every step in which its suite, its tests and its code are made.
+OWNED = ('hecate.enumerate', 'megistus.testgen', 'megistus.root_integration_testgen',
+         'megistus.lower_plan', 'megistus.lower_code')
 JUDGE_FROM = ('Judge once, from the report and the hash keys. Open a test or a file only for a row '
               'the report leaves in doubt. Do not reread every test.')
 FAULTS = ('fault', 'branch', 'caller', 'child', 'counterexample', 'repair', 'finding')
@@ -860,6 +863,51 @@ class Run:
                 self.state['spend']['tokens'] += used - row['charged']
                 row.update(usage={k: usage[k] for k in ('input', 'output')}, charged=used)
 
+    # One whole agent owns one epoch. The host starts it at the epoch's first step and continues
+    # the same one at every later step; Horus holds a step done by anyone else.
+
+    @staticmethod
+    def owned(node):
+        return node.get('job') in ('Testgen', 'Build') and node['operator'] in OWNED
+
+    def epoch_agent(self, scope):
+        with self.lock:
+            held = self.state.setdefault('agents', {}).get(scope)
+        return dict(epoch=scope, id=held and held['id'], turn=len(held['tickets']) + 1 if held else 1)
+
+    def same_agent(self, frame, reply, row):
+        epoch, name = frame['agent']['epoch'], reply.get('agent')
+        require(isinstance(name, str) and name, 'the host did not say which agent did ' + frame['address'])
+        with self.lock:
+            agents = self.state['agents']
+            other = next((e for e, a in agents.items() if e != epoch
+                          and name in [a['id'], *(x['id'] for x in a['lost'])]), None)
+            require(other is None, f'one agent on two epochs: {name} owns {other}, not {epoch}')
+            held = agents.setdefault(epoch, dict(id=name, tickets=[], lost=[]))
+            if held['id'] != name:
+                why = reply.get('agent_lost')
+                require(isinstance(why, str) and why.strip(),
+                        f'a second agent on {epoch}: {name} came back, {held["id"]} owns it')
+                held['lost'].append(dict(id=held['id'], why=why))
+                held['id'] = name
+                self.note(f'{epoch}: its agent was replaced: {why}'[:300])
+            held['tickets'].append(frame['ticket'])
+            row['agent'], row['epoch'] = name, epoch
+            self.save()
+
+    def swarm(self):
+        """What the swarm really did, from the start and end of every step an epoch's agent took."""
+        with self.lock:
+            agents = copy.deepcopy(self.state.get('agents', {}))
+            rows = [r for r in self.state['ledger'] if r.get('epoch') and r.get('end')]
+        marks = sorted([(r['start'], 1) for r in rows] + [(r['end'], -1) for r in rows])
+        now = peak = 0
+        for _, step in marks:
+            now += step
+            peak = max(peak, now)
+        return dict(epochs=len(agents), agents=sum(1 + len(a['lost']) for a in agents.values()),
+                    replaced=sum(len(a['lost']) for a in agents.values()), at_once=peak)
+
     def permit(self, actor, op):
         """Refuse, before dispatch, a worker holding any tool its step does not allow.
 
@@ -869,7 +917,8 @@ class Run:
         held = self.tools(actor, op) if self.tools else None
         require(isinstance(held, (list, tuple, set, frozenset)), 'tools not reported for ' + op)
         allowed = set(self.settings['file_tools'])
-        if op in self.settings['shell_operators']:
+        # An epoch's agent keeps one set of tools from its first step to its last.
+        if op in self.settings['shell_operators'] or op in OWNED:
             allowed |= set(self.settings['shell_tools'])
         declared = self.binding.get(op, {}).get('tools')
         if declared is not None:
@@ -1089,7 +1138,7 @@ class Run:
             if not self.alone:
                 self.alone = True
                 # Each new drop waits twice as long before trying two again.
-                self.probe_after = max(self.settings['swarm_floor'], self.probe_after * 2)
+                self.probe_after = max(4, self.probe_after * 2)
             self.slots.notify_all()
         self.say_single(why)
 
@@ -1105,7 +1154,7 @@ class Run:
             read.again = True
 
     def floor(self):
-        return min(self.settings['swarm_floor'], self.capacity)
+        return min(self.settings['swarm_floor'] or self.capacity, self.capacity)
 
     def grow(self):
         """One more slot after a clean return: at once while steps wait for one, until a
@@ -1363,6 +1412,8 @@ class Run:
         require(isinstance(reply, dict) and reply.get('ticket') == frame['ticket']
                 and reply.get('evidence') and reply.get('consumed') is True,
                 f'{op}: missing evidence, unconsumed or wrong ticket')
+        if phase == 'execute' and frame.get('agent'):
+            self.same_agent(frame, reply, row)
         if tunnel is not None:
             def observed(verdict, reason=None):
                 receipting(self, lambda ledger: ledger.nested(x, 'observer', [
@@ -1544,6 +1595,8 @@ class Run:
             return json.loads(raw)
 
         frame['read_instruction'] = read_instruction
+        if self.owned(node):
+            frame['agent'] = self.epoch_agent(node['scope'])
         judged = self.judged(frame) if node.get('gate') else None
         before = self.judged_files(frame) if node.get('gate') else None
         result = self.invoke(node['recipient'], node['operator'], frame, 'execute')
@@ -2892,13 +2945,18 @@ class Run:
         try:
             return self._drive(capacity)
         finally:
+            with self.lock:
+                found = self.state['swarm'] = self.swarm()
+                self.save()
+            self.note(f"swarm: {found['epochs']} epochs, {found['agents']} agents, "
+                      f"{found['at_once']} at work at once")
             receipting(self, RECEIPTS.Ledger.flush)
 
     def _drive(self, capacity):
         run = self.manifest['execution']
         rev = self.manifest['authority']
         lanes = self.lanes()
-        ceiling = self.settings['swarm_ceiling']
+        ceiling = self.settings['swarm_ceiling'] or max(28, len(self.manifest['cards']) + 1)
         self.capacity = max(1, min(capacity or ceiling, ceiling))
         self.limit, self.limited, self.alone, self.probe_after = self.floor(), False, False, 0
         if self.capacity == 1:
