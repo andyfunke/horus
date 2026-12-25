@@ -35,7 +35,7 @@ Run(patrons_dir, manifest, session_dir, act, record=..., tools=..., binding=...,
 
 **Suite runner (actor 'bound runner').** horus.run_suite is called twice with the same ticket: phase execute, then phase blank with frame['blank'] true and frame['blank_scope'] naming the features to blank. Reply cases [{id, result: passed, failed or skipped}], suite = frame['suite']['sha256'] (the frozen tests reference), and actor. Your host turns that reference into the files it runs, and runs Legis `run_suite.py`, which handles Python unittest and TypeScript node:test (`run(suite_dir, source_dir, modules, blank=frame['blank'])`). Its blank keeps names and makes every function return nothing.
 
-**Born check (actor 'bound runner').** horus.born runs once per feature after its tests are written, and for ROOT after the integration tests. The frame carries `born` (`tests` and `witness`: the files the test writer left, `scope`, `mode`) and `script` naming Legis `born.py`. Write its feature file from your layout, as for the central report: `name` (the scope), `mode`, `tests` (the folder of the test files), `witness` (omit it: the `*.witness.json` beside each test file are read), `source` (folders, upstream first), `modules` (the feature's module paths), then run `python3 -B <script.path> FEATURE.json --out DIR` and store `DIR/born-<name>.json` as a record. Reply with `value` naming that record, plus `actor`. Horus compares the report's hashes with the files it hashed: a missing report, a changed test, witness or script is refused. Tests the report rejects go back to their writer with the reasons; a mark never stands after an edit. A test writer that leaves no witness has every test rejected as `no_witness`.
+**Born red, born green (no actor).** Horus does `horus.born` itself and dispatches nothing: a host needs no step for it. See [Testgen](#testgen).
 
 **Stall and deadline.** Call frame['activity']('token') while a worker generates and frame['activity']('tool') while it runs a tool or test. Silence for stall_seconds (30) marks a stall. A tool run is bounded by binding[operator]['deadline'] in seconds, so declare one for every shell operator. Set stall_seconds to None only where tokens cannot be observed. reconcile(ticket, row) returns True once you know what a stalled or interrupted send did. Each ticket row (`active`, and the rows kept on a held lane) carries `sent`, `heard`, `returned` and `silent` in epoch seconds and `limit` in seconds. `heard` is present only when the host called `activity`; a host that cannot report gets dispatch and return only. A ticket with no `sent` is still queued. `silent` is set when the limit passes with nothing heard: the operator's `deadline`, else `stall_seconds`, else `silent_seconds` (900).
 
@@ -79,7 +79,7 @@ Run(patrons_dir, manifest, session_dir, act, record=..., tools=..., binding=...,
 
 **No other enumeration.** Every other step's frame carries `no_enumeration`; pass that line to the worker. This line overrides any pinned procedure that would call Hecate. Nothing checks that a worker obeyed.
 
-**Enumeration.** hecate.enumerate gets one entry and nothing else: frame['entry'], case_limit and case_bytes. Give that worker only that feature's specification slice. Its value is the name of a record holding a tree: {title, children: [...]} down to leaves {title, spec}, where spec names the specification line; {title, cut: true} marks a branch the worker did not finish. Horus keeps at most case_limit (40) leaves and case_bytes (8,000) bytes, marks what it drops as cut, and does not ask again. A leaf without a spec line holds the feature. Testgen receives a reference to the kept tree.
+**The English suite.** hecate.enumerate gets one entry and nothing else: frame['entry'], spec_lines, case_limit and case_bytes. Give that worker only that feature's specification slice. Its value is the name of a record holding a tree: {title, children: [...]} down to leaves {title, spec, given, when, then, absent, values}. One leaf is one test, written as a plain English sentence. `spec` names a line in `spec_lines`, `then` says what is seen, `absent` is optional and `values` lists the exact values the sentence states; {title, cut: true} marks a branch the worker did not finish. Horus keeps at most case_limit (40) sentences and case_bytes (24,000) bytes and marks what it drops as cut.
 
 **Reaper.** Outside a repair, reaper.inquire replies findings [{id, owner}], or an empty list with no_material_defect true.
 
@@ -89,42 +89,19 @@ Run(patrons_dir, manifest, session_dir, act, record=..., tools=..., binding=...,
 
 Apply the [Parallax binding](panoptic.md) at the existing execute position when commissioned. Freeze the duty plan before dispatch. Keep the observer outside worker control. A required missing binding holds that position. Retain independent examiner and recipient checks. Observation adds no scheduling position or waiver of the existing job barriers.
 
-## Archimedes in TestGen
+## Testgen
 
-This contract applies to both code-first and judged runs. Hecate still enumerates once per entry. Horus loads the [Archimedes core](https://github.com/andyfunke/archimedes/blob/f93c20009e78e2adc157d9d31f9cc9bd6f954840/archimedes.py) from `scripts/archimedes.py` and the pinned [Parallax observer](panoptic.md). Ship both beside the bridge. No second enumeration or model call occurs.
+The order for a feature is `horus.swarm_dispatch`, `hecate.enumerate`, `horus.born`, `megistus.testgen`, `horus.born`. The whole app runs the same steps without the first, with `megistus.root_integration_testgen` as its one writer. This holds for code-first and judged runs.
 
-1. At `megistus.testgen` and `megistus.root_integration_testgen`, read `frame.archimedes.cases`. Each key identifies a retained occurrence by scope, tree digest and path. Its value contains scope, path, JSON-encoded spec reference and title. Preserve cuts as explicit residuals. Treat equal titles as separate obligations. The joint tuple is a structural coverage requirement. Megistus must still challenge semantic adequacy, expected observations and the parent join in both directions.
-2. Write a discriminating test for each occurrence. Set each witness entry's `case` to its exact key alongside the usual right and wrong answers. Multiple tests can cover the same key. The integration writer adds its own tests for the root obligations. Keep earlier root tests and witnesses.
-3. At each `horus.born` pass **copy frame.born.cases into the feature JSON as cases**. Use the pinned runner as above. An omitted case yields an unwritten rejection. Missing or inconsistent evidence holds the scope. Never invent a passing mark.
-4. Horus checks the current report against the declared tests, witnesses and roster. Archimedes reconstructs each test's occurrence from the validated mark and witness. Parallax observes one local verification per retained leaf. Freeze requires all those checks to return and pass. The latest proof reference is in `CanaryBox.json → born → scope → archimedes`. Read it through Run.read. Compare its tree digest, cuts, test bindings, report digest, events and verdict at reuse. These observations concern the local evidence check only. Product execution and independent recipient evidence remain separate.
-5. For an older workspace with frozen marks lacking these bindings, requalify TestGen under the new contract before reuse. Preserve the old evidence. Pin changes require updating the byte checks in the bridge and the Chiron source register together.
+1. **English suite.** Hecate writes the entry's suite as plain English sentences from its own specification slice. Horus numbers them P01, P02 and so on.
+2. **Lowering.** At `megistus.testgen` and `megistus.root_integration_testgen`, read `frame.sentences`. Write one test for each, with its number in the test's name: `def test_p03_...` in Python, a title starting `P03 ` in TypeScript. Write every entry of `values` out in the test. Hand over no right or wrong answer and no file beside the tests.
+3. **Born red, born green.** After each of the two writers Horus reads two booleans off the text with Legis `testgen.py`. Born red: it should fail while nothing is built. Born green: it would pass while nothing is built, a corpse. Only born red and not born green is admitted. They are coarse filters for what is obviously wrong. They do not say that a test or the feature is right. Nothing is run and no feature is made up.
+4. **Two passes at most.** What is turned back goes to its writer once, as `frame.turned_back`, with the reason for each. The writer mends only those. On the English suite, Horus itself keeps every other sentence as it was. After the second pass the feature goes on to Build.
+5. **Open sentences.** A sentence with no admitted test is listed by name in the gate record, in the session notes and in the central report, where it is not green. Its feature goes on, and the release is held. A scope with no admitted test at all is held.
 
-### Bidirectional checks
+The gate record is at `CanaryBox.json → born → scope → path`; name that path as `"born"` for the feature in the central report's plan (`frame.born` lists them by feature). `born → scope → archimedes` refers to the proof: the [Archimedes core](https://github.com/andyfunke/archimedes/blob/f93c20009e78e2adc157d9d31f9cc9bd6f954840/archimedes.py) in `scripts/archimedes.py` ties each admitted test to its one sentence, and the [Parallax observer](panoptic.md) confirms whether the list is complete. Ship both beside the bridge. These observations concern the text only. Product execution and independent recipient evidence remain separate.
 
-From the promise, remove a leaf or swap an equal title and demand a rejection. From the observed mark, recover the exact occurrence and report. Vary unrelated file locations lawfully. Check both feature and integration writers, including the second root Born pass. Revoke the proof if the source tree, witness, script, mark or test changes. Passing all retained leaves leaves every cut outside the coverage claim.
-
-### Finite oracle reduction before writing
-
-For a repeatable finite commission, supply a trusted `manifest.testgen_reduction` object keyed by `ROOT` or `card:NAME`. Obtain the source and case keys from the frozen inventory of the same authority. The host supplies the independently derived oracle before the run. No oracle table goes to Hecate. A scope without a contract keeps the full ordinary inventory. The following abbreviated shape assumes one retained leaf.
-
-```json
-{
-  "ROOT": {
-    "authority": "same-as-manifest-authority",
-    "source": "sha256-of-capped-case-tree",
-    "rows": [
-      {"case":"leaf-id","input":"00","signature":"denied","expected":false},
-      {"case":"leaf-id","input":"01","signature":"denied","expected":false}
-    ]
-  }
-}
-```
-
-Hecate enumerates once. After capping, Archimedes checks each declared input exactly once per leaf, groups only inside that occurrence and rejects a proposed signature if any typed expected answer differs. It reconstructs the entire declared table from the representatives and member IDs before releasing the plan. The host stores its digest at `case_lists[scope].plan`. A changed contract invalidates session identity. A changed tree requires a new contract.
-
-Both TestGen writers consume `frame.archimedes.reduction.classes`. Construct each oracle once per class. Exercise every member and retain all separate histories, controls, witnesses and writer obligations. Put the plan's `sha256` in each witness entry's `plan` and the covered IDs in its `inputs` array. The Born feature file keeps the original case roster. Each required writer must cover every input in every leaf before Parallax can admit the proof. For large domains respect the ordinary frame budget. Repartition or run without compression if the frame is too large.
-
-Triple Hecate reduction applies to the oracle representation. R1 preserves every independently falsifiable duty. R2 shares identical expected answers under the same signature. R3 is unnecessary for this bounded cost objective. Strict improvement means fewer stored oracle classes than input rows. Equal counts describe an identity plan. The count excludes membership data, oracle derivation, validation and runtime work. The host checks witness declarations and Born marks. Independently trace calls to prove actual input coverage. The finite table cannot license skipping a raw input or transferring a verdict across histories.
+Horus reads the booleans again from the files before every suite run, the central report and a release. A test file that changed without a record holds. A correction the report recorded is read afresh and may not lose an admitted test. A session from before this order cannot be resumed on it.
 
 ## Mandatory release
 
@@ -137,7 +114,7 @@ fixture inputs from GitHub. Budget time for a complete run per delivery.
 
 The isolated regression suite uses the frozen pre-gate fixtures to prevent
 recursive delivery. Separately the host reconstructs this run's Born proofs for
-each card and ROOT, checks both root writer roles and compares the subject before
+each card and ROOT, checks that its one writer covered every sentence and compares the subject before
 and after the suite. Its reference binds authority, execution, attempt ticket,
 revision, inputs, declared files, frozen suites, report and accepted steps.
 Inspect `CanaryBox.json` → `false_battery` by ticket. Resolve the reference

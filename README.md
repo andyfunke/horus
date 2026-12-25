@@ -19,7 +19,7 @@ The [Parallax Tunnel](skills/horus/references/panoptic.md) checks receipt bindin
 
 ## Archimedes
 
-[Archimedes in TestGen](skills/horus/references/legis.md#archimedes-in-testgen) binds Hecate occurrences to Megistus tests and Parallax verification before freeze. Hosts must pass the case IDs to the witness writer and Born runner. Both core modules ship with the bridge.
+[Testgen](skills/horus/references/legis.md#testgen) turns the specification into a suite of plain English sentences and lowers each sentence into one test. Archimedes ties every test to its sentence and Parallax confirms the list before the freeze. Both core modules ship with the bridge.
 
 ## Ada reviews
 

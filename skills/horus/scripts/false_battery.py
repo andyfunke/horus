@@ -60,9 +60,7 @@ def check_scope(scope, proof, ticket, revision):
     require(proof['panoptic']['ascend'] is True and
             list(proof['panoptic']['scope']) == [ticket, revision],
             'stale Panoptic evidence '+scope)
-    needed = {'megistus.testgen'}
-    if scope == 'ROOT':
-        needed.add('megistus.root_integration_testgen')
+    needed = {'megistus.root_integration_testgen' if scope == 'ROOT' else 'megistus.testgen'}
     names = []
     for case, tests in proof['tests'].items():
         require(needed <= {proof['writers'][t] for t in tests}, 'missing writer '+case)

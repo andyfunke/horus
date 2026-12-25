@@ -22,7 +22,7 @@ UNCHECKED = ('R.noenum', 'R.rules', 'C.frozen', 'audit.delivered', 'chiron.guard
 BASIS = {'IN.tools': 'host', 'R.bound': 'word', 'R.current': 'word', 'A.author': 'word',
          'G.judgments': 'word', 'suite.green': 'word', 'suite.blank_red': 'word',
          'canary.reader': 'word', 'canary.matrix': 'word', 'L.select': 'word', 'L.admit': 'word',
-         'G.records': 'record', 'born.report': 'record', 'born.marks': 'record',
+         'G.records': 'record', 'born.marks': 'rail',
          'report.complete': 'record', 'report.green': 'record', 'exam.witness': 'record',
          'deliver.effect': 'record', 'arch.coverage': 'record', 'P.input': 'parallax',
          'P.causal': 'parallax', 'P.obligations': 'parallax', 'P.verdict': 'parallax'}
@@ -322,12 +322,6 @@ def files(ledger, host, frame, reply):
                    'a named path is not an existing absolute file')
 
 
-def witness_file(ledger, host, frame, reply):
-    found = reply.get('files')
-    return outcome(isinstance(found, (list, dict)) and any(
-        str(p).endswith('.witness.json') for p in found), 'no witness file among the files')
-
-
 def flash_revision(ledger, host, frame, reply):
     new = reply.get('revision')
     fresh = isinstance(new, str) and bool(new) and new != frame.get('revision') \
@@ -466,7 +460,7 @@ def caller(ledger, host, frame, reply):
                    and reply.get('healing_run') == frame.get('run'), 'wrong healing return')
 
 
-JUDGES = {'A.author': author, 'F.files': files, 'testgen.witness': witness_file,
+JUDGES = {'A.author': author, 'F.files': files,
           'flash.revision': flash_revision, 'repair.independent': repair_independent,
           'G.claim': claim, 'G.judgments': judgments, 'G.records': records, 'enum.tree': tree,
           'suite.frozen': suite_frozen, 'suite.green': suite_green,
