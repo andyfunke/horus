@@ -1610,6 +1610,7 @@ class Run:
             require(blank.get('output') == node['output'] and blank.get('suite') == result.get('suite'),
                     'blank run of a different suite')
             result = dict(result, value=result.get('cases'), blank_cases=blank.get('cases'))
+        ticket = frame['ticket']
         frame.update(selection=selection, observation=observed[0])
         frame['result'] = result
         if central:
