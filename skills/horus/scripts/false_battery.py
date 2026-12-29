@@ -7,8 +7,8 @@ import subprocess
 import sys
 import tempfile
 
-BASE = '11dd53b0e8fdacfb362066a3314303fb65ce384b'
-MANIFEST = '923fb87c1301c788aeb8f6c6ab0fc790bd993a0313135468c7b8847436c9072c'
+BASE = '1b32b30869e2312b1e5ebebe7beb4dc14fdc6ebf'
+MANIFEST = '9bbd5ec68de20a9670aa184ccbee8dcc0c15cf1443f2c8b3b47f89f6ea2e8cf8'
 
 
 def require(ok, reason):

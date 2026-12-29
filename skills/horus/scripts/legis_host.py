@@ -147,13 +147,13 @@ def _load_archimedes():
 ARCHIMEDES = _load_archimedes()
 
 # Byte-identical release adapter from andyfunke/false-battery.
-BATTERY_VERSION = '862aa753c2ddb93233f0346ca6dc6fceeb778f8a'
+BATTERY_VERSION = '8566734aaa7bd4bfa53c2e69c019911d456daa89'
 
 
 def _load_battery():
     path = ROOT/'scripts'/'false_battery.py'
     raw = path.read_bytes()
-    require(hashlib.sha256(raw).hexdigest() == 'ea0064d3bb0160bd5e53efcdfbde2d394b80b37872a77111af9a1e4f560a7236',
+    require(hashlib.sha256(raw).hexdigest() == '6f7768ef330ddcfe07f2f0395fbd49d95c4e6991ad13bfecbccb27c3819e40f6',
             'changed false-battery adapter')
     scope = {'__name__':'horus_false_battery'}
     exec(compile(raw, str(path), 'exec'), scope)
