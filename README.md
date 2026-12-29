@@ -15,7 +15,7 @@ The optional [portable ledger utility](utilities/chiron-ledgers/SKILL.md) demons
 
 ## Parallax
 
-The [Parallax Tunnel](skills/horus/references/panoptic.md) checks receipt bindings and provides an incremental predicate callback plus causal return checks for instrumented operators. Run `python -m unittest -v test_panoptic_host` from this checkout.
+The [Parallax Tunnel](skills/horus/references/parallax.md) checks receipt bindings and provides an incremental predicate callback plus causal return checks for instrumented operators. Run `python -m unittest -v test_parallax_host` from this checkout.
 
 ## Archimedes
 

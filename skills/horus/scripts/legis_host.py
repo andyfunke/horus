@@ -147,13 +147,13 @@ def _load_archimedes():
 ARCHIMEDES = _load_archimedes()
 
 # Byte-identical release adapter from andyfunke/false-battery.
-BATTERY_VERSION = '862aa753c2ddb93233f0346ca6dc6fceeb778f8a'
+BATTERY_VERSION = 'ebd4517d3a52f4e4c5e541ab685dbad9e8211f58'
 
 
 def _load_battery():
     path = ROOT/'scripts'/'false_battery.py'
     raw = path.read_bytes()
-    require(hashlib.sha256(raw).hexdigest() == 'ea0064d3bb0160bd5e53efcdfbde2d394b80b37872a77111af9a1e4f560a7236',
+    require(hashlib.sha256(raw).hexdigest() == '1c580f54a5d7c8cfed2748713b44a15b69c4aa55a0086a8691972077f51c60f5',
             'changed false-battery adapter')
     scope = {'__name__':'horus_false_battery'}
     exec(compile(raw, str(path), 'exec'), scope)
@@ -189,7 +189,7 @@ def coverage(english, marks, writer, ticket, revision, digest):
         epoch.observe(*args, 'ack')
     return dict(inventory={k: english[k] for k in ('scope', 'source', 'cases', 'cuts')},
                 tests=observed, writers={m['test']: writer for m in good}, report=digest,
-                panoptic=epoch.report(), events=epoch.events)
+                parallax=epoch.report(), events=epoch.events)
 
 
 class _Tunnel:
@@ -1363,11 +1363,12 @@ class Run(TWO.TwoTestgens, ENGINES.Engines):
             raise
         judge('IN.tools', 'PASS')
         tunnel = None
+        # A binding saved under the observer's earlier name ('panoptic') is still read; the request carries only the new key.
         if phase == 'execute' and ('parallax_observer' in binding or 'panoptic' in binding):
             require(not ('parallax_observer' in binding and 'panoptic' in binding),
                     'ambiguous observer')
             tunnel = _Tunnel(binding.get('parallax_observer', binding.get('panoptic')), frame)
-            request['parallax_delta'] = request['panoptic_delta'] = tunnel.circuit.update
+            request['parallax_delta'] = tunnel.circuit.update
         with self.lock:
             try:
                 row = self.reserve(actor, op, frame, phase)

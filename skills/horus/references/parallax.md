@@ -36,11 +36,11 @@ Use nonempty string IDs. Send each root before seal. Record start after send. Se
 
 Horus checks this snapshot after usage accounting and ordinary reply validation, before returning the execute result to its caller. A pending or negative snapshot holds the return. Reconcile late evidence before retry. The check cannot undo an effect already performed by a worker. For irreversible emission use a separate protected commit step behind the current certified frontier. Ensure authority and revision are still current at commit. Do not grant workers direct irreversible access.
 
-The integration test uses the live Run.invoke, dispatch and receipt methods with a fixture worker, observer and local storage substitutes. Run `python -m unittest -v test_panoptic_host`. A production transport, externally installed Chiron copies and downstream pins have independent rollout requirements.
+The integration test uses the live Run.invoke, dispatch and receipt methods with a fixture worker, observer and local storage substitutes. Run `python -m unittest -v test_parallax_host`. A production transport, externally installed Chiron copies and downstream pins have independent rollout requirements.
 
 ## Ada’s receipt loop
 
-Use parallax_observer and parallax_delta for new bindings. The historical panoptic and panoptic_delta keys remain aliases. Configure only one policy. The Archimedes proof field panoptic remains readable by False Battery.
+Use parallax_observer and parallax_delta. A binding saved under the earlier key `panoptic` is still read, and False Battery still validates a saved receipt whose evidence field has that earlier name; new receipts use `parallax`. Configure only one policy.
 
 The host freezes the execution tree before dispatch and supplies an authenticated decision snapshot to ada.checkpoint via its parallax reader. Bind operator, ticket and revision. A live journal overrides the execution snapshot. A joined PASS requires a matching locator and actual acknowledgment at every occurrence. A missing journal withholds credit. A mandatory operator observer still blocks the return on failed or missing duties.
 
