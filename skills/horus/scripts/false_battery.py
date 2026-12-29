@@ -7,8 +7,8 @@ import subprocess
 import sys
 import tempfile
 
-BASE = '94902e1f1b6ad8a2b10e942969bbb7aa68a82d00'
-MANIFEST = 'acaf1ad45510814b30ffad444b6722a9d4ac9feb0a0d038102af35b2281a091b'
+BASE = '12ba7eef18c8a4ccdd746a0b79d84d4b8893094a'
+MANIFEST = 'e473243b5eead973028db3ae51d20230faaa267d21393fb0900443c84f3fd43c'
 
 
 def require(ok, reason):
@@ -42,7 +42,7 @@ def stage(home, target):
 def validate(report, inventory, reconcile):
     require(report['manifest'] == MANIFEST and report['pins'] == inventory['pins'],
             'wrong battery version')
-    require(report['verdict'] == 'PASS' and report['run'] and report['modules'] == 12,
+    require(report['verdict'] == 'PASS' and report['run'] and report['modules'] == 16,
             'battery did not pass')
     require(sorted(report['rows']) == sorted([k, 'PASS'] for k in inventory['required']),
             'missing, duplicate or failed check')
