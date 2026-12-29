@@ -5,7 +5,7 @@ description: Act as the Chiron Constellation control plane and superrunner. Orch
 
 # Horus
 
-Use [Parallax](references/panoptic.md) for receipt binding and for any commissioned multi-node observation. Keep token activity distinct from predicate changes and hold an instrumented return until its declared causal work is discharged.
+Use [Parallax](references/parallax.md) for receipt binding and for any commissioned multi-node observation. Keep token activity distinct from predicate changes and hold an instrumented return until its declared causal work is discharged.
 
 For Testgen follow [its five steps](references/legis.md#testgen). Horus reads born red and born green itself; the binding of each test to its sentence and the Parallax check are mandatory even in code-first runs.
 

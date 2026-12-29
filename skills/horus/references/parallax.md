@@ -36,7 +36,7 @@ Use nonempty string IDs. Send each root before seal. Record start after send. Se
 
 Horus checks this snapshot after usage accounting and ordinary reply validation, before returning the execute result to its caller. A pending or negative snapshot holds the return. Reconcile late evidence before retry. The check cannot undo an effect already performed by a worker. For irreversible emission use a separate protected commit step behind the current certified frontier. Ensure authority and revision are still current at commit. Do not grant workers direct irreversible access.
 
-The integration test uses the live Run.invoke, dispatch and receipt methods with a fixture worker, observer and local storage substitutes. Run `python -m unittest -v test_panoptic_host`. A production transport, externally installed Chiron copies and downstream pins have independent rollout requirements.
+The integration test uses the live Run.invoke, dispatch and receipt methods with a fixture worker, observer and local storage substitutes. Run `python -m unittest -v test_parallax_host`. A production transport, externally installed Chiron copies and downstream pins have independent rollout requirements.
 
 ## Ada’s receipt loop
 

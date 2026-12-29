@@ -51,7 +51,7 @@ class Release(Stub):
         gate, = self.host.state['false_battery'].values()
         bundle = self.host.read(gate['reference'])
         self.assertEqual(gate['verdict'],'PASS')
-        self.assertEqual(len(bundle['report']['rows']),47)
+        self.assertEqual(len(bundle['report']['rows']),50)
         subject = self.host.read(bundle['subject'])
         self.assertEqual(set(subject['proofs']),{'card:a','ROOT'})
         self.assertTrue(self.executed(op='horus.deliver'))

@@ -88,7 +88,7 @@ A final judgment that is not PASS may carry `spec_gaps: [{judgment, note}]`; tho
 
 ## Parallax observation
 
-Apply the [Parallax binding](panoptic.md) at the existing execute position when commissioned. Freeze the duty plan before dispatch. Keep the observer outside worker control. A required missing binding holds that position. Retain independent examiner and recipient checks. Observation adds no scheduling position or waiver of the existing job barriers.
+Apply the [Parallax binding](parallax.md) at the existing execute position when commissioned. Freeze the duty plan before dispatch. Keep the observer outside worker control. A required missing binding holds that position. Retain independent examiner and recipient checks. Observation adds no scheduling position or waiver of the existing job barriers.
 
 ## Testgen
 
@@ -100,7 +100,7 @@ The order for a feature is `horus.swarm_dispatch`, `hecate.enumerate`, `horus.bo
 4. **Two passes at most.** What is turned back goes to its writer once, as `frame.turned_back`, with the reason for each. The writer mends only those. On the English suite, Horus itself keeps every other sentence as it was. After the second pass the feature goes on to Build.
 5. **Open sentences.** A sentence with no admitted test is listed by name in the gate record, in the session notes and in the central report, where it is not green. Its feature goes on, and the release is held. A scope with no admitted test at all is held.
 
-The gate record is at `run.json → born → scope → path`; name that path as `"born"` for the feature in the central report's plan (`frame.born` lists them by feature). `born → scope → archimedes` refers to the proof: the [Archimedes core](https://github.com/andyfunke/archimedes/blob/f93c20009e78e2adc157d9d31f9cc9bd6f954840/archimedes.py) in `scripts/archimedes.py` ties each admitted test to its one sentence, and the [Parallax observer](panoptic.md) confirms whether the list is complete. Ship both beside the bridge. These observations concern the text only. Product execution and independent recipient evidence remain separate.
+The gate record is at `run.json → born → scope → path`; name that path as `"born"` for the feature in the central report's plan (`frame.born` lists them by feature). `born → scope → archimedes` refers to the proof: the [Archimedes core](https://github.com/andyfunke/archimedes/blob/f93c20009e78e2adc157d9d31f9cc9bd6f954840/archimedes.py) in `scripts/archimedes.py` ties each admitted test to its one sentence, and the [Parallax observer](parallax.md) confirms whether the list is complete. Ship both beside the bridge. These observations concern the text only. Product execution and independent recipient evidence remain separate.
 
 Horus reads the booleans again from the files before every suite run, the central report and a release. A test file that changed without a record holds. A correction the report recorded is read afresh and may not lose an admitted test. A session from before this order cannot be resumed on it.
 
