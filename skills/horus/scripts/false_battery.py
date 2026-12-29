@@ -57,9 +57,12 @@ def check_scope(scope, proof, ticket, revision):
     cases = set(inv['cases'])
     require(inv['scope'] == scope and cases and cases == set(proof['tests']),
             'wrong TestGen coverage '+scope)
-    require(proof['panoptic']['ascend'] is True and
-            list(proof['panoptic']['scope']) == [ticket, revision],
-            'stale Panoptic evidence '+scope)
+    # Saved receipts carry the evidence under the field's earlier name; read either one, never both.
+    fields = [k for k in ('parallax', 'panoptic') if k in proof]
+    require(len(fields) == 1, 'ambiguous or missing evidence field '+scope)
+    seen = proof[fields[0]]
+    require(seen['ascend'] is True and list(seen['scope']) == [ticket, revision],
+            'stale Parallax evidence '+scope)
     needed = {'megistus.root_integration_testgen' if scope == 'ROOT' else 'megistus.testgen'}
     names = []
     for case, tests in proof['tests'].items():

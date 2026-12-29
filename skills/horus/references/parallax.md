@@ -40,7 +40,7 @@ The integration test uses the live Run.invoke, dispatch and receipt methods with
 
 ## Ada’s receipt loop
 
-Use parallax_observer and parallax_delta for new bindings. The historical panoptic and panoptic_delta keys remain aliases. Configure only one policy. The Archimedes proof field panoptic remains readable by False Battery.
+Use parallax_observer and parallax_delta. A binding saved under the earlier key `panoptic` is still read, and False Battery still validates a saved receipt whose evidence field has that earlier name; new receipts use `parallax`. Configure only one policy.
 
 The host freezes the execution tree before dispatch and supplies an authenticated decision snapshot to ada.checkpoint via its parallax reader. Bind operator, ticket and revision. A live journal overrides the execution snapshot. A joined PASS requires a matching locator and actual acknowledgment at every occurrence. A missing journal withholds credit. A mandatory operator observer still blocks the return on failed or missing duties.
 

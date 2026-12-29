@@ -36,12 +36,12 @@ class Integration(unittest.TestCase):
                     {"x": (None, "reader")}, lambda: self.events)
 
         def act(actor, op, request):
-            if "panoptic_delta" in request:
+            if "parallax_delta" in request:
                 for delta in ({"token": True}, {"token": True}, {"blocked": False}):
-                    self.traces.append(request["panoptic_delta"](delta))
+                    self.traces.append(request["parallax_delta"](delta))
             return dict(ticket="T", consumed=True, evidence="saved")
 
-        run.binding = {"emit": {"panoptic": policy}}
+        run.binding = {"emit": {"parallax_observer": policy}}
         run.act = act
 
     def invoke(self):
@@ -60,6 +60,17 @@ class Integration(unittest.TestCase):
         self.assertTrue(self.invoke()["consumed"])
         self.assertEqual(self.traces, [({"veto": True}, (0,)), ({"veto": True}, ()),
                                       ({"veto": False}, (0,))])
+
+    def test_binding_saved_under_the_earlier_key_is_still_read_and_gets_only_the_new_request_key(self):
+        run = self.run_host
+        run.binding = {"emit": {"panoptic": run.binding["emit"]["parallax_observer"]}}
+        self.evidence()
+        self.assertTrue(self.invoke()["consumed"])
+        self.assertEqual(len(self.traces), 3)
+        policy = run.binding["emit"]["panoptic"]
+        run.binding = {"emit": {"panoptic": policy, "parallax_observer": policy}}
+        with self.assertRaises(Exception):
+            self.invoke()
 
     def test_unbound(self):
         self.run_host.binding = {}
@@ -121,7 +132,7 @@ class Integration(unittest.TestCase):
 
         run.reserve = reserve
         self.evidence()
-        policy = run.binding['emit']['panoptic']
+        policy = run.binding["emit"]["parallax_observer"]
         for op in ('horus.wire', 'horus.run_suite'):
             with self.subTest(op=op), TemporaryDirectory() as directory:
                 run.store = Path(directory)

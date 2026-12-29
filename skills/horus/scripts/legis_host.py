@@ -153,7 +153,7 @@ BATTERY_VERSION = '771af124b446a781d7b882cb664e83d682c59e9f'
 def _load_battery():
     path = ROOT/'scripts'/'false_battery.py'
     raw = path.read_bytes()
-    require(hashlib.sha256(raw).hexdigest() == '6bb3e0303486ae0e88a7f4b68bac43bc4a6f3737a3d7ba655207b5ba0d297a4d',
+    require(hashlib.sha256(raw).hexdigest() == '1f5acdbc17708eee8b291fffdbbdbaf8c52198d3deb240770253c3ea5a75b9ca',
             'changed false-battery adapter')
     scope = {'__name__':'horus_false_battery'}
     exec(compile(raw, str(path), 'exec'), scope)
@@ -189,7 +189,7 @@ def coverage(english, marks, writer, ticket, revision, digest):
         epoch.observe(*args, 'ack')
     return dict(inventory={k: english[k] for k in ('scope', 'source', 'cases', 'cuts')},
                 tests=observed, writers={m['test']: writer for m in good}, report=digest,
-                panoptic=epoch.report(), events=epoch.events)
+                parallax=epoch.report(), events=epoch.events)
 
 
 class _Tunnel:
@@ -1363,11 +1363,12 @@ class Run(TWO.TwoTestgens, ENGINES.Engines):
             raise
         judge('IN.tools', 'PASS')
         tunnel = None
+        # A binding saved under the observer's earlier name ('panoptic') is still read; the request carries only the new key.
         if phase == 'execute' and ('parallax_observer' in binding or 'panoptic' in binding):
             require(not ('parallax_observer' in binding and 'panoptic' in binding),
                     'ambiguous observer')
             tunnel = _Tunnel(binding.get('parallax_observer', binding.get('panoptic')), frame)
-            request['parallax_delta'] = request['panoptic_delta'] = tunnel.circuit.update
+            request['parallax_delta'] = tunnel.circuit.update
         with self.lock:
             try:
                 row = self.reserve(actor, op, frame, phase)
