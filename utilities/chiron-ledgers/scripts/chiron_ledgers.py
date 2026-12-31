@@ -369,7 +369,8 @@ def main():
                                              "report", "trace", "verify"))
     args = parser.parse_args()
     ledger = Ledger(args.directory)
-    raw = sys.stdin.read() if not sys.stdin.isatty() else ""
+    # init and verify take no input, so an open pipe must not hold them.
+    raw = "" if args.operation in ("init", "verify") or sys.stdin.isatty() else sys.stdin.read()
     payload = json.loads(raw) if raw.strip() else {}
     if args.operation == "record":
         if "raw_path" in payload:

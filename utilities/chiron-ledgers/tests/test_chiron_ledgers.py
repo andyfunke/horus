@@ -2,11 +2,13 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import unittest
 
-sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "chiron_ledgers.py"
+sys.path.insert(0, str(SCRIPT.parent))
 from chiron_ledgers import Ledger, digest
 
 
@@ -60,6 +62,21 @@ class LedgerTests(unittest.TestCase):
         self.assertTrue(self.ledger.verify()["valid"])
         (self.ledger.blobs / (digest(b"same") + ".bin")).write_bytes(b"tampered")
         self.assertFalse(self.ledger.verify()["valid"])
+
+    def test_init_and_verify_do_not_wait_for_input(self):
+        command = [sys.executable, "-B", str(SCRIPT), "--directory", str(self.ledger.directory)]
+        for operation in ("init", "verify"):
+            # The pipe stays open and empty, as it does under an agent's shell.
+            with self.subTest(operation), subprocess.Popen(
+                    [*command, operation], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL) as process:
+                try:
+                    self.assertEqual(process.wait(timeout=10), 0)
+                finally:
+                    process.kill()
+        event = dict(kind="operator", run_id="run", occurrence="node", phase="fired")
+        sent = subprocess.run([*command, "record"], input=json.dumps(event), text=True,
+                              capture_output=True, check=True, timeout=10)
+        self.assertEqual(json.loads(sent.stdout)["disposition"], "recorded")
 
 
 if __name__ == "__main__":
